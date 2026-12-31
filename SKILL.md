@@ -1,7 +1,7 @@
 ---
 name: nuaa-thesis-review
 metadata:
-  version: "0.1.0"
+  version: "0.1.1"
 description: 评阅博士学位论文并生成博士学位论文AI评阅书。当用户要求评阅博士论文、撰写论文评阅意见、出具评阅书、检查博士论文格式错误或审查学位论文时使用。读取论文全文，提取姓名、学科专业、研究方向、论文题目，撰写 150～500 个汉字的学术评语，按通用博士论文格式规范重点检查格式错误并给出修改建议，最终输出 Word 版评阅书。
 ---
 
@@ -70,7 +70,7 @@ description: 评阅博士学位论文并生成博士学位论文AI评阅书。�
 命中南航校规时，运行 `scripts/check_layout.py`（依赖跨平台库 `pymupdf`，`python -m pip install pymupdf`）：
 
 ```
-python scripts/check_layout.py <论文.pdf> --school nuaa --degree auto --json <报告.json> --md <报告.md>
+python scripts/check_layout.py <论文.pdf> --school nuaa --degree auto --json layout.json --md layout.md
 ```
 
 脚本逐页读取 PDF 文本几何（span 的字体、字号、基线、字符级坐标），自动定位摘要页、正文起始页与参考文献起始页，并自动识别学位层次（B 博士 / S 硕士），检查：按学位层次判定的中文摘要字数、关键词、正文字号、章标题字体字号、固定行距、篇眉、图题居中、正文引用上标、页边距估算。输出三级结果：
@@ -86,8 +86,7 @@ python scripts/check_layout.py <论文.pdf> --school nuaa --degree auto --json <
 **关键容差与防误报规则**（详见脚本注释与 `references/school-nuaa-format.md`）：
 - PDF 导出常见 10.5 pt → 10.56 pt 浮点偏差，容差 ±0.30 pt；偏差 ≥0.90 pt 才判为明确错误。
 - 固定行距 20 磅：按连续 ≥3 组相同基线间距判定；上标引用造成的 16.6/23.4 pt 交替属行内基线扰动，不得误报为行距错误。
-- 先判断引用在句中的作用。作主语、宾语等句子成分时允许平排，如“具体数据见参考文献[113]”“文献[3-5]指出”。只有补充出处的引注才检查上标，如“模型已经过验证[2,4]”。逐处判断，同一编号可有不同用法。语义不清先核对原句，不能仅凭字号定错。
-- 普通出处引注的上标判据：字号 ≤正文 0.82 倍且位于行顶端即为合规上标（Word 导出常为顶端对齐而非基线上抬），不得因基线未抬升而误报。
+- **引文上标第一阶段仅做量化筛查**。字号不超过正文的 0.82 倍且顶部偏移不超过 3 pt 的编号视为上标。其余按出现位置分别输出为 `review`（`references-format`），保留所有候选，不按关键词跳过或合并，不计入错误数。禁止直接使用候选撰写评语。
 - 页边距只能由文字边界间接估算（受字符留白影响），统一列为"待人工复核"，不得据此直接判定违规。
 - 双栏/并列子图图题相对版心中心的偏移可能是分栏居中，不作硬性错误判定。
 
@@ -111,7 +110,15 @@ python scripts/check_content.py <论文.pdf> [--school nuaa] [--degree auto] [--
 
 4b 的防误报约定：正文引用句（如"图 3.29 显示了……"）不得误作图题；清单与正文编号文字层不匹配、章内编号跳号、引用首次出现逆序须先区分 Word 自动编号或参数区间，故列为 `review`；双面打印为保证部分首页落于奇数页的偶数空白页不报。
 
-#### 4c. 学术内容与人工复核
+#### 4c. 引文上标第二阶段：由当前 AI 逐处复核
+
+读取 `layout.json` 中所有 `rule=references-format` 的记录，按 [引文语义复核指南](references/citation-review.md) 核对语义和原图，生成 `decisions.json`。这是执行技能的 AI 的任务，不交给用户填写，不调用额外模型或外部 API。仅将下列命令返回的 `confirmed` 中各条 `text` 原样作为分区（一）的单独条目，按模板编号。没有候选时用空数组 `[]`。不得将句内引用、已上标或无法确定的项目列为问题，也不要改变 4b 的引用对应统计。
+
+```sh
+python scripts/review_citations.py layout.json decisions.json
+```
+
+#### 4d. 学术内容与人工复核
 
 在 4a、4b 结果之上，结合 `references/common-reviewer-expectations.md` 与 `references/review-writing-guide.md` 完成：承诺页签名/日期的图像核对、三线表与图内字号/跨页/清晰度等纯版面观感复核、学术创新点与实验对比充分性等评价，并写出学术评语。
 
@@ -134,7 +141,7 @@ python scripts/check_content.py <论文.pdf> [--school nuaa] [--degree auto] [--
 
 - 按 `assets/review-book-template.md` 的固定字段顺序组装全文，六个部分齐全，标题措辞与模板一致；不输出学号字段，不保留"请对论文的学术水平……""明确指出论文中存在的问题……"等括号内提示性说明文字。
 - 在"（一）根据南航学位论文撰写要求存在的问题"小标题下方附《南京航空航天大学研究生学位论文、实践成果撰写要求》下载链接：https://www.graduate.nuaa.edu.cn/2011/0831/c2122a53807/page.htm；生成 Word 时设为可点击超链接。
-- 先对完整草稿运行 `python scripts/validate_review.py <草稿.md>`。修正报错并重新校验，另通读评语排除同义的资格判断。超长时精简背景和方法罗列，保留具体依据与完整句子，不直接截断。校验通过后按该草稿导出。
+- 先对完整草稿运行 `python scripts/validate_review.py <草稿.md> --layout layout.json --decisions decisions.json`。修正报错并重新校验，另通读评语排除同义的资格判断。超长时精简背景和方法罗列，保留具体依据与完整句子，不直接截断。校验通过后按该草稿导出。
 - 用通用 Word 生成方式产出 `.docx`：优先用 `python-docx`（可通过 `python -m pip install python-docx` 安装），按模板设置标题居中加粗、字段行、分条列表与首行缩进；若当前环境已内置 Word 生成能力，也可直接使用。保证产出的文件是标准 `.docx`，可被 Microsoft Word / WPS / LibreOffice 打开。
 - 文件名使用 `博士学位论文AI评阅书_<姓名>.docx`，保存在当前工作目录。
 - 生成后向用户展示或提供该文件（按当前 AI 工具支持的方式：附加文件、给出下载链接或保存路径），并在回复中概述主要研究贡献和发现的主要格式问题数量。
@@ -159,5 +166,6 @@ python scripts/check_content.py <论文.pdf> [--school nuaa] [--degree auto] [--
 - `references/review-writing-guide.md`：学术评语与不足之处的撰写规范，第 3、4 步必读。
 - `scripts/check_layout.py`：PDF 版面量化核查脚本，第 4 步 4a 必跑，检查字体字号、行距、篇眉、图题居中、引用上标、页边距估算等，按 error / low / review 三级输出。
 - `scripts/check_content.py`：全文交叉与文字层量化核查脚本，第 4 步 4b 必跑，检查封面题名、承诺页、目录与图表清单交叉、图表注释字体、参考文献引用一一对应与著录异常、错别字与标点、关键词对应等，按 error / low / review 三级输出。
-- `scripts/citations.py`：两个核查脚本共用的引文解析和句内引用识别规则。
+- `scripts/citations.py`：两个核查脚本共用的编号解析和范围展开规则。
+- `scripts/review_citations.py`：校验逐处语义复核记录，仅生成经原页确认的上标修改意见。
 - `scripts/validate_review.py`：校验评阅书草稿的字段完整性、评语字数、常见资格判断用语与分区结构，第 5 步导出 Word 前运行。

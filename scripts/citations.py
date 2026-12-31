@@ -9,14 +9,6 @@ _SEP = r"[,，、;；]"
 _ITEM = rf"{_NUM}(?:\s*{_DASH}\s*{_NUM})?"
 _GROUP = rf"[\[［【]\s*{_ITEM}(?:\s*{_SEP}\s*{_ITEM})*\s*[\]］】]"
 _CITATION = re.compile(_GROUP)
-_INLINE_PREFIX = re.compile(
-    r"(?:文献|文中|参见|详见|参阅|见|参考|引自|摘自|出自|依据|根据|按照|如|"
-    r"对照|源自|来自|参考资料|来源|Refs?\.?|References?)[:：]?$", re.I
-)
-_INLINE_PREDICATE = re.compile(
-    r"^(?:中(?:的|所|给出|提出|指出|采用)|所(?:示|述|提|用)|给出|提出|指出|表明|"
-    r"报道|证明|研究了|采用|认为|发现|讨论|介绍|阐述|提供|分析|展示|建议)"
-)
 _INTERVAL = re.compile(r"(?:区间|范围|取值|定义域|值域|坐标|矩阵|向量|下标|∈|=|＝)[:：为在是]*$")
 
 
@@ -37,13 +29,3 @@ def citations(text):
             numbers.extend(range(first, last + 1))
         else:
             yield start, end, numbers
-
-
-def is_inline(prefix, suffix):
-    """仅影响上标检查。句内引文仍须参与文后对应和首次出现顺序检查。"""
-    prefix = re.sub(r"\s+", "", prefix)
-    suffix = re.sub(r"\s+", "", suffix)
-    if _INLINE_PREFIX.search(prefix):
-        return True
-    # 句首作主语，如“[12]指出……”。“已有研究[12]指出”仍属普通引注。
-    return (not prefix or prefix[-1] in "。！？；：，、（(") and bool(_INLINE_PREDICATE.match(suffix))

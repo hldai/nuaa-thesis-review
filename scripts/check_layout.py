@@ -16,13 +16,15 @@
 
 import argparse
 import collections
+import hashlib
 import json
 import re
 import sys
+from bisect import bisect_right
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from citations import citations, is_inline
+from citations import citations
 
 try:
     import pymupdf
@@ -183,11 +185,11 @@ def dominant_body_size(lines):
     return c.most_common(1)[0][0] if c else NUAA["body_size"]
 
 
-def is_body_line(ln, body_size, *, short_citation=False):
+def is_body_line(ln, body_size):
     t = ln["text"]
     if ln.get("in_table") or ln.get("in_footnote") or ln.get("in_header"):
         return False
-    if len(CN.findall(t)) < (4 if short_citation else 12) or (not short_citation and len(t) < 15):
+    if len(CN.findall(t)) < 12 or len(t) < 15:
         return False
     if FIG_CAP.match(t) or TBL_CAP.match(t) or DOT_LEADER.search(t):
         return False
@@ -591,70 +593,73 @@ def check_figure_caption(lines_by_page, pages, body_start, body_size):
 
 
 def check_citations(lines_by_page, body_size, body_start, ref_start):
-    """按页聚合正文引用上标检测，避免逐条刷屏。"""
-    bad_pages, rev_pages, samples = [], [], []
-    for pno, lines in lines_by_page.items():
-        if pno < body_start or (ref_start and pno >= ref_start):
+    """第一阶段仅测量排版。保留每处可疑编号及完整语境，语义由当前 AI 复核。"""
+    # 先拼接正文，再定位序号。换行时不丢失句首、短行、独占行的引用或跨行编号。
+    parts, spans, ends = [], [], []
+    position = 0
+    for page, lines in sorted(lines_by_page.items()):
+        if page < body_start or (ref_start and page >= ref_start):
             continue
-        page_bad = 0
-        previous = ""
-        for ln in merge_visual_lines(lines):
-            # 按横坐标恢复阅读顺序，支持引文与正文同一 span、跨 span 及连续引文。
-            spans = sorted(ln["spans"], key=lambda s: s["bbox"][0])
-            text = "".join(s["text"] for s in spans)
-            if ln.get("in_table") or ln.get("in_header") or ln.get("in_footnote"):
+        for row, ln in enumerate(merge_visual_lines(lines), 1):
+            if any(ln.get(k) for k in ("in_table", "in_header", "in_footnote")):
                 continue
-            prior, previous = previous, text[-60:]
-            if not is_body_line(ln, body_size, short_citation=True):
+            if FIG_CAP.match(ln["text"]) or TBL_CAP.match(ln["text"]) or DOT_LEADER.search(ln["text"]):
                 continue
-            offsets, pos = [], 0
-            for span in spans:
-                offsets.append((pos, pos + len(span["text"]), span))
-                pos += len(span["text"])
-            top = min(span["bbox"][1] for span in spans)
-            last_end, inline = None, False
-            for start, end, _ in citations(text):
-                if last_end is None or text[last_end:start].strip(" \t、,，和及与"):
-                    inline = is_inline(prior + text[:start], text[end:])
-                last_end = end
-                if inline:
+            if re.match(r"^第[一二三四五六七八九十百\d]+章", ln["text"]) and ln["spans"][0]["size"] >= 13:
+                parts.append("\n\n")
+                position += 2
+                continue
+            top = min(s["bbox"][1] for s in ln["spans"])
+            for span in sorted(ln["spans"], key=lambda s: s["bbox"][0]):
+                if span.get("_in_table") or span.get("_in_footnote"):
                     continue
-                # 只度量序号数字，不让邻接的标点或括号字号改变判断。
-                digits = [s for a, b, s in offsets if a < end and b > start
-                          and re.search(r"\d", text[max(a, start):min(b, end)])]
-                if not digits or any(s.get("_in_table") or s.get("_in_footnote") for s in digits):
-                    continue
-                sizes = [s["size"] for s in digits]
-                if min(sizes) >= 0.92 * body_size:
-                    page_bad += 1
-                    if len(samples) < 8:
-                        samples.append((pno, text[start:end], round(min(sizes), 2)))
-                elif max(sizes) > 0.82 * body_size or any(s["bbox"][1] > top + 3.0 for s in digits):
-                    rev_pages.append(pno)
-        if page_bad:
-            bad_pages.append((pno, page_bad))
-    errs = []
-    if bad_pages:
-        total = sum(n for _, n in bad_pages)
-        pg_list = "、".join(str(p) for p, _ in bad_pages[:12])
-        sample_txt = "、".join(f"第{p}页“{t}”" for p, t, _ in samples[:4])
-        errs.append(issue(
-            "error", "references-format", "三、7 仅作出处标注的引用采用上标", bad_pages[0][0],
-            f"正文有 {total} 处引注字号接近正文（{body_size:.2f} pt），疑似未设为上标；"
-            f"分布在第 {pg_list} 页" + (f" 等共 {len(bad_pages)} 页" if len(bad_pages) > 12 else "") +
-            f"，如 {sample_txt}。",
-            "对照上下文，仅将标注出处的引用改为上标。作句子成分的文献序号保留正常排版。",
-            {"pages": [p for p, _ in bad_pages], "total": total},
+                parts.append(span["text"])
+                spans.append((position, page, row, top, span))
+                position += len(span["text"])
+                ends.append(position)
+            parts.append("\n")
+            position += 1
+
+    text = "".join(parts)
+    issues = []
+    for start, end, numbers in citations(text):
+        # 只测量数字所在的文字块，忽略相邻标点和方括号的字号。
+        measurements = []
+        for i in range(bisect_right(ends, start), len(spans)):
+            offset, page, row, top, span = spans[i]
+            if offset >= end:
+                break
+            if not re.search(r"\d", text[max(start, offset):min(end, ends[i])]):
+                continue
+            measurements.append({
+                "page": page, "line": row, "size_pt": round(span["size"], 3),
+                "ratio": round(span["size"] / body_size, 4),
+                "top_delta_pt": round(span["bbox"][1] - top, 2),
+                "span_bbox": [round(v, 2) for v in span["bbox"]],
+            })
+        if not measurements or all(m["ratio"] <= 0.82 and m["top_delta_pt"] <= 3
+                                   for m in measurements):
+            continue
+        page = measurements[0]["page"]
+        token = text[start:end].replace("\n", "")
+        # 截取完整句子，异常长段落保留两侧各 240 字。标明本次目标，避免同句同号混淆。
+        left = re.split(r"[。！？!?]|\n\n", text[max(0, start-240):start])[-1]
+        right = re.split(r"(?<=[。！？!?])|\n\n", text[end:end+240], maxsplit=1)[0]
+        context = (left + "⟦" + token + "⟧" + right).replace("\n", "").strip()
+        key = json.dumps([page, start, context, measurements, body_size], ensure_ascii=False)
+        cid = f"p{page}-" + hashlib.sha256(key.encode()).hexdigest()[:12]
+        reason = ("字号接近正文" if all(m["ratio"] >= 0.92 for m in measurements)
+                  else "字号或垂直位置需核实")
+        details = "、".join(f'{m["size_pt"]} pt（行顶偏移 {m["top_delta_pt"]} pt）'
+                           for m in measurements)
+        issues.append(issue(
+            "review", "references-format", "三、7 引文上标，待 AI 逐处判定", page,
+            f"{cid} {token} {reason}。正文 {body_size:.2f} pt，编号 {details}。\n  原句：{context}",
+            "判断标出编号在句中的作用。仅在它补充出处且原图确认平排时提议改为上标。",
+            {"id": cid, "citation": token, "numbers": numbers, "context": context,
+             "body_size_pt": body_size, "measurements": measurements},
         ))
-    revs = []
-    if rev_pages:
-        pgs = sorted(set(rev_pages))
-        revs.append(issue(
-            "review", "references-format", "三、7 仅作出处标注的引用采用上标", pgs[0],
-            f"请核对第 {'、'.join(str(p) for p in pgs[:10])} 页引注的字号和垂直位置。",
-            "对照原页确认引用是否为 Word 上标（顶端对齐导出亦可能表现为位置偏低）。",
-        ))
-    return errs + revs
+    return issues
 
 
 def check_margins(pages, lines_by_page, body_start, ref_start):

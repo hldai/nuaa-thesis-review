@@ -2,7 +2,7 @@
 """Validate a doctoral thesis review draft before exporting to DOCX.
 
 Usage:
-    python validate_review.py <draft.md>          # read a draft file
+    python validate_review.py draft.md --layout layout.json --decisions decisions.json
     cat draft.md | python validate_review.py      # or read from stdin
 
 Checks:
@@ -16,9 +16,13 @@ Checks:
        and contains format-error items in the school-requirements subsection.
 """
 
+import argparse
 import json
 import re
 import sys
+from pathlib import Path
+
+from review_citations import read_review
 
 FIELDS = ["姓名", "学科专业", "研究方向", "论文题目"]
 COMMENTARY_HEAD = "对论文的学术评语"
@@ -69,7 +73,7 @@ def extract_section(text: str, start_marker: str, end_marker: str) -> str:
     return text[body_start:end if end >= 0 else len(text)]
 
 
-def validate(text: str) -> dict:
+def validate(text: str, citation_review=None) -> dict:
     errors = []
     warnings = []
 
@@ -99,6 +103,16 @@ def validate(text: str) -> dict:
         errors.append("请删除封面论文编号相关意见。")
     if IGNORED_PAGE_STYLE.search(weakness):
         errors.append("请删除页码体系、位置相关意见，保留目录和清单与正文的对应检查。")
+
+    # 只接受经逐处复核的引注意见，防止同号不同位置被合并或扩大为全篇要求。
+    remaining = weakness
+    for finding in (citation_review or {}).get("confirmed", []):
+        if finding["text"] not in extract_section(weakness, SCHOOL_HEAD, COMMON_HEAD):
+            errors.append(f"分区（一）缺少已复核的引用上标意见：{finding['id']}")
+        remaining = remaining.replace(finding["text"], "", 1)
+    if any("上标" in line and re.search(r"引用|文献|引注|出处|[\[［【]\s*\d", line)
+           for line in remaining.splitlines()):
+        errors.append("存在未经确认的引用上标意见，请仅采用 review_citations.py 输出的确认条目。")
 
     count = len(CN_CHAR.findall(commentary))
     if not MIN_COMMENTARY <= count <= MAX_COMMENTARY:
@@ -146,13 +160,19 @@ def validate(text: str) -> dict:
 
 
 def main() -> int:
-    if len(sys.argv) > 1:
-        with open(sys.argv[1], encoding="utf-8") as handle:
-            text = handle.read()
-    else:
-        text = sys.stdin.read()
-
-    result = validate(text)
+    parser = argparse.ArgumentParser(description="校验评阅书及引文复核结果")
+    parser.add_argument("draft", nargs="?")
+    parser.add_argument("--layout", help="版面核查 JSON 报告")
+    parser.add_argument("--decisions", help="AI 逐条复核的 JSON 数组")
+    args = parser.parse_args()
+    if args.decisions and not args.layout:
+        parser.error("--decisions 必须配合 --layout 使用")
+    try:
+        text = Path(args.draft).read_text(encoding="utf-8-sig") if args.draft else sys.stdin.read()
+        review = read_review(args.layout, args.decisions) if args.layout else None
+    except (ValueError, OSError, KeyError, TypeError) as exc:
+        parser.error(str(exc))
+    result = validate(text, review)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0 if result["ok"] else 1
 
