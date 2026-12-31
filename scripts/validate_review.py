@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate a doctoral thesis review draft before exporting to DOCX.
+"""Validate a doctoral or master's thesis review draft before exporting to DOCX.
 
 Usage:
     python validate_review.py draft.md --layout layout.json --decisions decisions.json
@@ -25,6 +25,7 @@ from pathlib import Path
 from review_citations import read_review
 
 FIELDS = ["姓名", "学科专业", "研究方向", "论文题目"]
+TITLES = {"phd": "博士学位论文AI评阅书", "master": "硕士学位论文AI评阅书"}
 COMMENTARY_HEAD = "对论文的学术评语"
 WEAKNESS_HEAD = "论文的不足之处及建议"
 SCHOOL_HEAD = "（一）根据南航学位论文撰写要求存在的问题"
@@ -73,15 +74,29 @@ def extract_section(text: str, start_marker: str, end_marker: str) -> str:
     return text[body_start:end if end >= 0 else len(text)]
 
 
-def validate(text: str, citation_review=None) -> dict:
+def validate(text: str, citation_review=None, degree=None) -> dict:
     errors = []
     warnings = []
 
+    measured = (citation_review or {}).get("degree")
+    if degree and measured and degree != measured:
+        errors.append("指定学位与版面报告不一致，请按已确认的学位重新运行两份核查脚本。")
+    degree = degree or measured
+    title = TITLES.get(degree)
+    first_line = next((line.strip() for line in text.splitlines() if line.strip()), "")
+    if not title:
+        errors.append("学位层次尚未确定。若用户未指定，请询问“这篇论文是博士论文还是硕士论文？”")
+    elif first_line.lstrip("# ").strip("* ") != title:
+        errors.append(f"草稿首行标题应为“{title}”。")
+
+    name = ""
     for field in FIELDS:
-        pattern = re.compile(rf"^{re.escape(field)}\s*[：:]\s*(\S.*)$", re.MULTILINE)
+        pattern = re.compile(rf"^{re.escape(field)}[^\S\n]*[：:][^\S\n]*(\S.*)$", re.MULTILINE)
         match = pattern.search(text)
         if not match or not match.group(1).strip() or "【填写】" in match.group(1):
             errors.append(f"字段缺失或未填写：{field}")
+        elif field == "姓名":
+            name = match.group(1).strip()
 
     if re.search(r"^学号\s*[：:]", text, re.MULTILINE):
         errors.append("评阅书不应包含学号字段")
@@ -156,12 +171,15 @@ def validate(text: str, citation_review=None) -> dict:
         "errors": errors,
         "warnings": warnings,
         "commentary_cn_chars": count,
+        "title": title,
+        "filename": f"{title}_{name}.docx" if not errors else None,
     }
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="校验评阅书及引文复核结果")
     parser.add_argument("draft", nargs="?")
+    parser.add_argument("--degree", choices=list(TITLES), help="已确认的学位，默认使用版面核查报告")
     parser.add_argument("--layout", help="版面核查 JSON 报告")
     parser.add_argument("--decisions", help="AI 逐条复核的 JSON 数组")
     args = parser.parse_args()
@@ -172,7 +190,7 @@ def main() -> int:
         review = read_review(args.layout, args.decisions) if args.layout else None
     except (ValueError, OSError, KeyError, TypeError) as exc:
         parser.error(str(exc))
-    result = validate(text, review)
+    result = validate(text, review, args.degree)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0 if result["ok"] else 1
 

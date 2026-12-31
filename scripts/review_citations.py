@@ -66,7 +66,9 @@ def resolve(layout, decisions):
 def read_review(layout_path, decisions_path=None):
     layout = json.loads(Path(layout_path).read_text(encoding="utf-8-sig"))
     data = json.loads(Path(decisions_path).read_text(encoding="utf-8-sig")) if decisions_path else []
-    return resolve(layout, data)
+    result = resolve(layout, data)
+    result["degree"] = layout.get("degree", "unknown")
+    return result
 
 
 if __name__ == "__main__":

@@ -34,10 +34,7 @@ except ImportError:
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from citations import citations
 
-try:
-    import check_layout as cl
-except ImportError:
-    cl = None
+import check_layout as cl
 
 CN = re.compile(r"[\u4e00-\u9fff]")
 FIG_CAP = re.compile(r"^图\s*(\d+\.\d+)\s*\S")
@@ -338,8 +335,6 @@ def check_note_font(lines_by_page, body_start, ref_start, pages):
     out = []
     bad = []
     for p in range(body_start or 17, ref_start or max(lines_by_page) + 1):
-        if cl is None:
-            break
         for ln in cl.line_items(pages[p - 1]):
             if not re.match(r"^[（(]?注[：:]", ln["text"]):
                 continue
@@ -610,28 +605,14 @@ def check_structure_common(lines_by_page, body_start, ref_start):
 doc_images = collections.Counter()
 
 
-def check_body_word_count(lines_by_page, body_start, ref_start, degree):
-    """三、1：正文体量（一般为参考区间，博士 5~10 万字，硕士 3~6 万字）。"""
-    if not body_start:
-        return []
-    end = ref_start or max(lines_by_page)
-    text = []
-    for p in range(body_start, min(end, max(lines_by_page) + 1)):
-        for ln in lines_by_page.get(p, []):
-            if len(ln.strip()) >= 8:
-                text.append(ln)
-    count = len(CN.findall("".join(text)))
-    amin, amax, label = ((50000, 100000, "博士") if degree == "phd" else (30000, 60000, "硕士"))
-    if count >= amin * 0.7 and count <= amax * 1.3:
-        return []
-    kind = "低于" if count < amin * 0.7 else "超出"
-    return [issue(
-        "low", "body-word-count", f"三、1 {label}学位论文正文一般 {amin // 10000}~{amax // 10000} 万字",
-        body_start,
-        f"正文（PDF 第 {body_start}–{end - 1} 页）中文字符约 {count} 字，{kind}{label}学位论文一般参考体量。",
-        f"建议结合学科特点核对正文篇幅；{label}学位论文一般为 {amin // 10000}~{amax // 10000} 万字，不宜明显偏离。",
-        {"cn_chars": count, "degree": degree},
-    )]
+def body_length_reference(lines_by_page, body_start, ref_start, degree):
+    """仅供了解篇幅，不生成问题、建议或工作量结论。"""
+    rule = cl.DEGREE_RULES.get(degree)
+    if not rule or not body_start or not ref_start or ref_start <= body_start:
+        return None
+    count = sum(len(CN.findall(line)) for page in range(body_start, ref_start)
+                for line in lines_by_page.get(page, []) if len(line.strip()) >= 8)
+    return {"estimated_cn_chars": count, "suggested_range": [rule["body_min"], rule["body_max"]]}
 
 
 def run(pdf_path, school="nuaa", degree="auto"):
@@ -641,10 +622,7 @@ def run(pdf_path, school="nuaa", degree="auto"):
     lines_by_page = {p: clean_lines(t) for p, t in pages.items()}
     doc_images = collections.Counter({p: len(pages_doc[p - 1].get_images()) for p in pages})
     abstract, body_start, ref_start, ack_start = parse_front_and_body(pages, lines_by_page)
-    if degree not in ("phd", "master"):
-        degree, degree_evidence = cl.detect_degree(pages_doc) if cl else ("phd", "未识别，默认博士")
-    else:
-        degree_evidence = f"命令行指定：{degree}（{'博士' if degree == 'phd' else '硕士'}）"
+    degree, degree_evidence = cl.detect_degree(pages_doc, degree)
     issues = []
     if school == "nuaa":
         issues += check_cover_and_front(pages, lines_by_page, school)
@@ -653,7 +631,6 @@ def run(pdf_path, school="nuaa", degree="auto"):
         issues += check_references(lines_by_page, body_start, ref_start, ack_start)
         issues += check_text_issues(lines_by_page, body_start, ref_start, ack_start)
         issues += check_structure_common(lines_by_page, body_start, ref_start)
-        issues += check_body_word_count(lines_by_page, body_start, ref_start, degree)
     order = {"error": 0, "low": 1, "review": 2}
     issues.sort(key=lambda x: (order[x["severity"]], x["page"] or 0, x["rule"]))
     c = collections.Counter(x["severity"] for x in issues)
@@ -663,6 +640,7 @@ def run(pdf_path, school="nuaa", degree="auto"):
         "school": school,
         "degree": degree,
         "degree_evidence": degree_evidence,
+        "body_length_reference": body_length_reference(lines_by_page, body_start, ref_start, degree),
         "boundaries": {
             "abstract_page": abstract, "body_start": body_start,
             "ref_start": ref_start, "ack_start": ack_start,
@@ -682,6 +660,11 @@ def to_markdown(result):
         f"待人工复核 {result['summary']['review']}",
         "",
     ]
+    length = result.get("body_length_reference")
+    if length:
+        low, high = length["suggested_range"]
+        lines.extend([f"正文汉字估计数 {length['estimated_cn_chars']}，参考篇幅 {low // 10000}～{high // 10000} 万字。"
+                      "仅供参考，不计入问题，也不用于判断工作量。", ""])
     for sev, title in [("error", "确定问题（学校明确要求）"),
                        ("low", "常见要求与呈现建议"),
                        ("review", "待人工复核")]:

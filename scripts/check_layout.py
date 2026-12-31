@@ -48,7 +48,6 @@ NUAA = {
     "keywords_min": 5,
     "keywords_max": 8,
     "header_size": 10.5,
-    "header_odd": "南京航空航天大学",
     "size_tolerance": 0.30,      # PDF 导出浮点容差（10.5 -> 10.56）
     "size_error_delta": 0.90,    # 超过此偏差判为明确错误
     "line_error_delta": 1.50,    # 行距超过此偏差判为明确错误
@@ -76,22 +75,39 @@ DEGREE_RULES = {
 }
 
 
-def detect_degree(pages):
-    """依据封面的学号/论文编号学生类别码判定学位层次：B=博士，S=硕士。"""
-    cover = "\n".join(p.get_text() for p in pages[:3])
-    m = re.search(r"学\s*号\s*[：:]\s*([BS])[A-Za-z0-9]", cover)
-    if m:
-        return ("phd" if m.group(1) == "B" else "master",
-                f"封面学号以 {m.group(1)} 开头（{'B=博士' if m.group(1) == 'B' else 'S=硕士'}）")
-    m = re.search(r"论文编号[：:]\s*\d{5}\d{2}\s+\d{2}-([BS])\d{3}", cover)
-    if m:
-        return ("phd" if m.group(1) == "B" else "master",
-                f"封面论文编号学生类别码 {m.group(1)}（{'B=博士' if m.group(1) == 'B' else 'S=硕士'}）")
-    if re.search(r"博士学位论文", cover):
-        return "phd", "封面出现“博士学位论文”字样（未识别到学号 B/S）"
-    if re.search(r"硕士学位论文", cover):
-        return "master", "封面出现“硕士学位论文”字样（未识别到学号 B/S）"
-    return "phd", "未识别到学号 B/S 或学位字样，默认按博士阈值（建议人工确认）"
+def detect_degree(pages, degree="auto"):
+    """用户指定优先。自动识别时按学号、论文编号、标题顺序收集证据，冲突时不猜测。"""
+    if degree in DEGREE_RULES:
+        return degree, f"用户指定：{DEGREE_RULES[degree]['label']}"
+    if degree != "auto":
+        raise ValueError("学位层次应为 auto、phd 或 master")
+    front = []
+    for page in pages[:3]:
+        text = re.sub(r"[ \t\u3000]+", "", page.get_text())
+        # 声明模板常写“博/硕士学位论文”，不能用作题名页证据。
+        stop = re.search(r"(?m)^(承诺书|独创性声明|原创性声明|摘要|目录)\s*$", text)
+        if stop:
+            # 摘要或声明页标题上方可能已有篇眉，不把它当作封面层次证据。
+            if not front:
+                front.append(text[:stop.start()])
+            break
+        front.append(text)
+    cover = "\n".join(front)
+    signals = {}
+    patterns = (
+        ("学号前缀", r"学号[：:]?\s*([BS])(?=[A-Z0-9])"),
+        ("论文编号类别码", r"论文编号[：:]?\s*\d{7}\s*\d{2}[-－]\s*([BS])\d{3}"),
+        ("封面或题名页", r"(?m)^(?:南京航空航天大学)?(?:学术学位|专业学位|[\u4e00-\u9fff]{1,5}学)?"
+                     r"(博士|硕士)(?:专业|研究生)?学位论文"),
+    )
+    for source, pattern in patterns:
+        for value in re.findall(pattern, cover):
+            signals[source + value] = "phd" if value in ("B", "博士") else "master"
+    evidence = "、".join(signals)
+    if len(set(signals.values())) == 1:
+        return next(iter(signals.values())), evidence
+    reason = f"学位层次信息冲突（{evidence}）" if signals else "未识别到可靠的学位层次信息"
+    return "unknown", reason + "，请向用户确认后用 --degree phd 或 --degree master 重新核查"
 
 
 def issue(severity, rule, spec, page, observation, suggestion, evidence=None):
@@ -260,11 +276,13 @@ def detect_boundaries(pages, lines_by_page):
     return abstract_page, body_start, ref_start
 
 
-def check_abstract_and_keywords(lines_by_page, abstract_page, degree="phd"):
+def check_abstract_and_keywords(lines_by_page, abstract_page, degree):
     out = []
-    rule = DEGREE_RULES.get(degree, DEGREE_RULES["phd"])
-    amin, amax, label = rule["abstract_min"], rule["abstract_max"], rule["label"]
-    spec = f"二、1（4）{label}中文摘要 {amin}~{amax} 字"
+    rule = DEGREE_RULES.get(degree)
+    spec = "二、1（4）中文摘要与关键词"
+    if rule:
+        amin, amax, label = rule["abstract_min"], rule["abstract_max"], rule["label"]
+        spec = f"二、1（4）{label}中文摘要 {amin}~{amax} 字"
     if abstract_page is None:
         return [issue("review", "abstract-length", spec, None,
                       "未能自动定位中文摘要页。", "人工核对摘要字数与关键词。")]
@@ -294,7 +312,7 @@ def check_abstract_and_keywords(lines_by_page, abstract_page, degree="phd"):
         if kw_line:
             break
     cn_count = len(CN.findall("".join(body)))
-    if not (amin <= cn_count <= amax):
+    if rule and not (amin <= cn_count <= amax):
         kind = "低于" if cn_count < amin else "超过"
         out.append(issue(
             "error", "abstract-length", spec, abstract_page,
@@ -503,12 +521,12 @@ def check_line_spacing(lines_by_page, body_size, body_start, ref_start, pages=No
     return errs + revs
 
 
-def check_header(pages, lines_by_page, abstract_page):
+def check_header(pages, lines_by_page, abstract_page, degree):
     errs, revs = [], []
     if abstract_page is None:
         return []
     center = pages[0].rect.width / 2
-    missing, off, size_bad = [], [], []
+    missing, off, size_bad, wrong_degree = [], [], [], []
     for pno in range(abstract_page, len(pages) + 1):
         h = pages[pno - 1].rect.height
         hdr = [ln for ln in lines_by_page.get(pno, []) if ln["top"] < h * 0.09 and ln["text"].strip()]
@@ -516,12 +534,26 @@ def check_header(pages, lines_by_page, abstract_page):
             missing.append(pno)
             continue
         ln = hdr[0]
+        if degree in DEGREE_RULES and (pno - abstract_page) % 2 == 0:
+            header = re.sub(r"\s+", "", "".join(line["text"] for line in hdr))
+            match = re.search(r"南京航空航天大学(博士|硕士)(?:专业)?学位论文", header)
+            if match and match.group(1) != DEGREE_RULES[degree]["label"]:
+                wrong_degree.append(pno)
         cx = (ln["bbox"][0] + ln["bbox"][2]) / 2
         if abs(cx - center) > 20:
             off.append((pno, round(cx - center, 1)))
         s = ln["spans"][0]
         if abs(s["size"] - NUAA["header_size"]) > 0.3:
             size_bad.append((pno, round(s["size"], 2)))
+    if wrong_degree:
+        expected = DEGREE_RULES[degree]["header_odd"]
+        revs.append(issue(
+            "review", "header-degree", "三、4 奇数页篇眉与学位层次一致", wrong_degree[0],
+            f"从摘要起计的奇数页中有 {len(wrong_degree)} 页篇眉学位层次不符，"
+            f"涉及 PDF 第 {', '.join(map(str, wrong_degree[:12]))} 页。",
+            f"核对原页的奇偶页及篇眉，确认后按“{expected}”对应的学位层次修正。",
+            {"pages": wrong_degree, "degree": degree},
+        ))
     if size_bad:
         errs.append(issue(
             "error", "header", "三、4 篇眉宋体五号居中", size_bad[0][0],
@@ -703,10 +735,7 @@ def check_margins(pages, lines_by_page, body_start, ref_start):
 def run(pdf_path, school="nuaa", degree="auto"):
     doc = pymupdf.open(str(pdf_path))
     pages = list(doc)
-    if degree not in ("phd", "master"):
-        degree, degree_evidence = detect_degree(pages)
-    else:
-        degree_evidence = f"命令行指定：{degree}（{'博士' if degree == 'phd' else '硕士'}）"
+    degree, degree_evidence = detect_degree(pages, degree)
     lines_by_page = {}
     for i, p in enumerate(pages):
         h = p.rect.height
@@ -723,7 +752,7 @@ def run(pdf_path, school="nuaa", degree="auto"):
         issues += check_body_font(lines_by_page, body_size, body_start or 1, ref_start, pages)
         issues += check_chapter_font(lines_by_page, body_start or 1, body_size)
         issues += check_line_spacing(lines_by_page, body_size, body_start or 1, ref_start, pages)
-        issues += check_header(pages, lines_by_page, abstract_page)
+        issues += check_header(pages, lines_by_page, abstract_page, degree)
         issues += check_figure_caption(lines_by_page, pages, body_start or 1, body_size)
         issues += check_citations(lines_by_page, body_size, body_start or 1, ref_start)
         issues += check_margins(pages, lines_by_page, body_start or 1, ref_start)

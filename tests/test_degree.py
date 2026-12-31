@@ -1,0 +1,91 @@
+"""Degree selection, shared review policy and output checks."""
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import check_layout as layout
+import check_content as content
+import validate_review as review
+
+
+def identify(text, requested="auto"):
+    page = SimpleNamespace(get_text=lambda: text)
+    return layout.detect_degree([page], requested)[0]
+
+
+def draft(degree):
+    return "\n".join([
+        "# " + review.TITLES[degree], "姓名：张三", "学科专业：机械工程",
+        "研究方向：结构设计", "论文题目：结构优化", review.COMMENTARY_HEAD,
+        "评语" * 90, review.WEAKNESS_HEAD, review.SCHOOL_HEAD,
+        review.NUAA_LINK_TITLE + review.NUAA_LINK, review.NO_SCHOOL_ISSUE,
+        review.COMMON_HEAD, review.COMMON_SUBCAT, "无",
+    ])
+
+
+class DegreeTests(unittest.TestCase):
+    def test_evidence(self):
+        self.assertEqual(identify("学 号：BT1234\n博士学位论文"), "phd")
+        self.assertEqual(identify("论文编号：1028704 11-S001"), "master")
+        self.assertEqual(identify("工学硕士学位论文"), "master")
+        self.assertEqual(identify("博士学位论文\n承诺书\n本人声明所提交的博/硕士学位论文"), "phd")
+        self.assertEqual(identify("承诺书\n本人声明所提交的博/硕士学位论文"), "unknown")
+        conflict = "学号：S2101020\n博士学位论文"
+        self.assertEqual(identify(conflict), "unknown")
+        self.assertEqual(identify(conflict, "master"), "master")
+        self.assertEqual(identify("学号：B1234\n论文编号：1028704 11-S001"), "unknown")
+
+    def test_abstract_limits_only_when_known(self):
+        for degree, low, high in [("phd", 800, 1000), ("master", 400, 600)]:
+            for n in [low-1, low, high, high+1]:
+                lines = {1: [{"text": t} for t in ["摘要", "字"*n, "关键词：甲，乙，丙，丁，戊"]]}
+                errors = layout.check_abstract_and_keywords(lines, 1, degree)
+                self.assertEqual(bool(errors), not low <= n <= high)
+                self.assertEqual(layout.check_abstract_and_keywords(lines, 1, "unknown"), [])
+
+    def test_title_and_filename(self):
+        for degree, other in [("phd", "master"), ("master", "phd")]:
+            report = {"degree": degree}
+            result = review.validate(draft(degree), report)
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(result["filename"], review.TITLES[degree] + "_张三.docx")
+            self.assertFalse(review.validate(draft(other), report)["ok"])
+            self.assertFalse(review.validate(draft(other), report, other)["ok"])
+            self.assertFalse(review.validate(draft(degree), {"degree": "unknown"})["ok"])
+            self.assertTrue(review.validate(draft(degree), degree=degree)["ok"])
+
+    def test_pdf_both_reports_and_body_reference(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "degree.pdf"
+            with layout.pymupdf.open() as doc:
+                for n in range(1, 28):
+                    page = doc.new_page()
+                    if n == 1:
+                        page.insert_text((70, 110), "硕士学位论文", fontname="china-s")
+                    if n == 2:
+                        page.insert_text((210, 45), "南京航空航天大学博士学位论文",
+                                         fontname="china-s", fontsize=10.5)
+                        page.insert_text((70, 110), "摘要", fontname="china-s")
+                    if n == 6:
+                        page.insert_text((70, 110), "第一章 绪论", fontname="china-s", fontsize=15)
+                        page.insert_text((70, 150), "短篇幅不等于研究工作量不足", fontname="china-s")
+                    if n == 27:
+                        page.insert_text((70, 110), "参考文献", fontname="china-s")
+                doc.save(path)
+            for mode, expected in [("auto", "master"), ("phd", "phd")]:
+                fmt = layout.run(path, degree=mode)
+                txt = content.run(path, degree=mode)
+                self.assertEqual((fmt["degree"], txt["degree"]), (expected, expected))
+                self.assertEqual(any(x["rule"] == "header-degree" for x in fmt["issues"]),
+                                 expected == "master")
+                self.assertNotIn("body-word-count", [x["rule"] for x in txt["issues"]])
+                self.assertEqual(txt["body_length_reference"]["suggested_range"],
+                                 [30000, 60000] if expected == "master" else [50000, 100000])
+                self.assertIn("仅供参考", content.to_markdown(txt))
+
+
+if __name__ == "__main__":
+    unittest.main()
