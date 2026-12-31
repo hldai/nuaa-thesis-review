@@ -22,11 +22,40 @@ def draft(degree):
         "研究方向：结构设计", "论文题目：结构优化", review.COMMENTARY_HEAD,
         "评语" * 90, review.WEAKNESS_HEAD, review.SCHOOL_HEAD,
         review.NUAA_LINK_TITLE + review.NUAA_LINK, review.NO_SCHOOL_ISSUE,
-        review.COMMON_HEAD, review.COMMON_SUBCAT, "无",
+        review.COMMON_HEAD, review.COMMON_SUBCAT, "无", review.ACADEMIC_SUBCAT, "无",
     ])
 
 
 class DegreeTests(unittest.TestCase):
+    def test_academic_suggestion_limits(self):
+        for degree in review.TITLES:
+            base = draft(degree).rsplit("无", 1)[0]
+            for n in (0, 1, 5, 6, 8, 9):
+                items = "\n".join(f"{i+1}. " + "字"*50 for i in range(n)) or "无"
+                result = review.validate(base + items, degree=degree)
+                self.assertEqual(result["ok"], n <= 8, result)
+                self.assertEqual(result["academic_suggestions"]["count"], n)
+                self.assertEqual(any("推荐 1～5" in w for w in result["warnings"]), 6 <= n <= 8)
+                if n > 8:
+                    self.assertIsNone(result["filename"])
+
+    def test_academic_suggestion_lengths_and_scope(self):
+        base = draft("master").split(review.COMMON_SUBCAT)[0]
+        formats = "\n".join(f"{i}. 图题偏移" for i in range(1, 13))
+        items = "\n".join(f"（{i}）PDF 123 " + "字"*n
+                          for i, n in enumerate((49, 50, 200, 201), 1))
+        text = base + f"**{review.COMMON_SUBCAT}**\n{formats}\n### **{review.ACADEMIC_SUBCAT}**\n{items}"
+        result = review.validate(text, degree="master")
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["academic_suggestions"], {"count": 4, "cn_chars": [49, 50, 200, 201]})
+        self.assertEqual(sum("50～200" in w for w in result["warnings"]), 2)
+
+    def test_academic_suggestions_omitted_or_empty(self):
+        base = draft("phd").split(review.ACADEMIC_SUBCAT)[0]
+        for tail in ("", "学术与内容建议\n", "学术与内容建议\n无\n1. 另有问题"):
+            self.assertFalse(review.validate(base + tail, degree="phd")["ok"])
+        self.assertTrue(review.validate(base + "学术与内容建议：无", degree="phd")["ok"])
+
     def test_evidence(self):
         self.assertEqual(identify("学 号：BT1234\n博士学位论文"), "phd")
         self.assertEqual(identify("论文编号：1028704 11-S001"), "master")

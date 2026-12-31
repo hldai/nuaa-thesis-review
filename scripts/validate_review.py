@@ -3,7 +3,7 @@
 
 Usage:
     python validate_review.py draft.md --layout layout.json --decisions decisions.json
-    cat draft.md | python validate_review.py      # or read from stdin
+    cat draft.md | python validate_review.py --degree master
 
 Checks:
     1. All four metadata fields are present and filled, and no student-ID field
@@ -14,6 +14,7 @@ Checks:
        (NUAA writing requirements vs. other common reviewer expectations),
        includes the NUAA writing-requirements download link under subsection (一),
        and contains format-error items in the school-requirements subsection.
+    4. Only academic suggestions count toward the eight-item limit.
 """
 
 import argparse
@@ -33,6 +34,14 @@ COMMON_HEAD = "（二）其他常见要求与学术改进建议"
 NUAA_LINK = "https://www.graduate.nuaa.edu.cn/2011/0831/c2122a53807/page.htm"
 NUAA_LINK_TITLE = "《南京航空航天大学研究生学位论文、实践成果撰写要求》"
 COMMON_SUBCAT = "常见格式与呈现要求"
+ACADEMIC_SUBCAT = "学术与内容建议"
+RECOMMENDED_ITEMS = 5
+MAX_ITEMS = 8
+ITEM_MIN_CHARS, ITEM_MAX_CHARS = 50, 200
+ITEM_MARKER = re.compile(
+    r"^(?:[（(][0-9一二三四五六七八九十]+[）)]|[0-9一二三四五六七八九十]+[、.．）)]"
+    r"|[①-⑳]|[-*+•]\s+)\s*"
+)
 NO_SCHOOL_ISSUE = "未发现明显违反学校明确要求的问题"
 FORMAT_MARKERS = [
     "【", "页码", "第", "章", "格式", "字体", "字号", "行距", "页边距", "页眉", "页脚",
@@ -74,6 +83,44 @@ def extract_section(text: str, start_marker: str, end_marker: str) -> str:
     return text[body_start:end if end >= 0 else len(text)]
 
 
+def academic_lengths(common_part, errors, warnings):
+    """Each suggestion is a separate paragraph in the draft template."""
+    lines = []
+    for line in common_part.splitlines():
+        line = line.strip().lstrip("#").strip().replace("**", "")
+        if line and line != "---":
+            lines.append(ITEM_MARKER.sub("", line, count=1).strip())
+    heads = [i for i, line in enumerate(lines)
+             if line.rstrip("：: ") == ACADEMIC_SUBCAT or
+             re.fullmatch(ACADEMIC_SUBCAT + r"[：:]\s*无[。.]?", line)]
+    if len(heads) != 1:
+        errors.append("分区（二）须单列一个“学术与内容建议”小标题，无建议时在标题下写“无”。")
+        return []
+    index = heads[0]
+    if any(line.rstrip("：: ") == COMMON_SUBCAT for line in lines[index+1:]):
+        errors.append("请将“学术与内容建议”放在“常见格式与呈现要求”之后。")
+        return []
+    items = lines[index+1:]
+    if "无" in lines[index]:
+        items.insert(0, "无")
+    if not items or any(not item for item in items):
+        errors.append("学术与内容建议缺少正文，无建议时请写“无”。")
+        return []
+    if any(item.rstrip("。.") == "无" for item in items):
+        if len(items) != 1:
+            errors.append("学术与内容建议不能同时填写“无”和具体条目。")
+        return []
+    lengths = [len(CN_CHAR.findall(item)) for item in items]
+    if len(items) > MAX_ITEMS:
+        errors.append(f"学术与内容建议共 {len(items)} 条，最多 {MAX_ITEMS} 条，请合并同类问题并择要保留。")
+    elif len(items) > RECOMMENDED_ITEMS:
+        warnings.append(f"学术与内容建议共 {len(items)} 条，推荐 1～{RECOMMENDED_ITEMS} 条，请核对是否重复。")
+    for i, n in enumerate(lengths, 1):
+        if not ITEM_MIN_CHARS <= n <= ITEM_MAX_CHARS:
+            warnings.append(f"学术与内容建议第 {i} 条共 {n} 个汉字，建议 {ITEM_MIN_CHARS}～{ITEM_MAX_CHARS} 个汉字。")
+    return lengths
+
+
 def validate(text: str, citation_review=None, degree=None) -> dict:
     errors = []
     warnings = []
@@ -111,8 +158,7 @@ def validate(text: str, citation_review=None, degree=None) -> dict:
 
     commentary = extract_section(text, COMMENTARY_HEAD, WEAKNESS_HEAD)
     weakness = extract_section(text, WEAKNESS_HEAD, "\x00")
-    if weakness:
-        weakness = weakness.split("---")[0]
+    lengths = []
 
     if re.search(r"论文编号|封面.{0,12}学生类别(?:码|标识)", weakness):
         errors.append("请删除封面论文编号相关意见。")
@@ -155,6 +201,7 @@ def validate(text: str, citation_review=None, degree=None) -> dict:
                 errors.append("分区（一）缺少《南京航空航天大学研究生学位论文、实践成果撰写要求》下载链接")
             if COMMON_SUBCAT not in common_part:
                 errors.append(f"分区（二）缺少小类标题：{COMMON_SUBCAT}")
+            lengths = academic_lengths(common_part, errors, warnings)
             if not school_part.strip():
                 errors.append("学校明确要求分区未填写（无问题时应如实写明）")
             elif NO_SCHOOL_ISSUE not in school_part:
@@ -171,6 +218,7 @@ def validate(text: str, citation_review=None, degree=None) -> dict:
         "errors": errors,
         "warnings": warnings,
         "commentary_cn_chars": count,
+        "academic_suggestions": {"count": len(lengths), "cn_chars": lengths},
         "title": title,
         "filename": f"{title}_{name}.docx" if not errors else None,
     }
