@@ -1,7 +1,7 @@
 ---
 name: nuaa-thesis-review
 metadata:
-  version: "0.2.2"
+  version: "0.2.3"
 description: 评阅南京航空航天大学博士、硕士学位论文，检查格式、引用及文字问题，生成相应的 Word 版 AI 评阅书。用于博士论文评阅、硕士论文评阅、学位论文格式审查及评阅意见撰写。
 ---
 
@@ -71,9 +71,9 @@ description: 评阅南京航空航天大学博士、硕士学位论文，检查�
 
 | 学位 | 内部触发条件 | 评阅书用语 |
 |---|---|---|
-| 博士 | 少于 800 字 | 中文摘要正文共 N 个汉字，篇幅过短。建议扩充至 800 字以上。 |
+| 博士 | 少于 800 字 | 中文摘要正文共 N 个汉字，篇幅较短。建议扩充至 800 字以上。 |
 | 博士 | 超过 1100 字 | 中文摘要正文共 N 个汉字，篇幅偏长。建议缩短至 1000 字以内。 |
-| 硕士 | 少于 400 字 | 中文摘要正文共 N 个汉字，篇幅过短。建议适当扩充。 |
+| 硕士 | 少于 400 字 | 中文摘要正文共 N 个汉字，篇幅较短。建议适当扩充。 |
 | 硕士 | 超过 1000 字 | 中文摘要正文共 N 个汉字，篇幅偏长。建议适当缩短。 |
 
 等于界限或位于区间内均不提示。修改目标不代表校规，评阅书及默认交付说明均不列校规条款、规定区间或触发条件。只有用户明确追问摘要长度要求时，才在对话中依据 `references/school-nuaa-format.md` 的“摘要长度答疑”说明学校要求，区分正式要求与本技能的建议，不改写评阅书。关键词检查不变。
@@ -110,7 +110,7 @@ python scripts/check_layout.py <论文.pdf> --school nuaa --degree auto --json l
 命中南航校规时，运行 `scripts/check_content.py`（依赖 `pymupdf`，与 4a 共用同一环境）：
 
 ```
-python scripts/check_content.py <论文.pdf> [--school nuaa] [--degree auto] [--json <报告.json>] [--md <报告.md>]
+python scripts/check_content.py <论文.pdf> --json content.json [--school nuaa] [--degree auto] [--md <报告.md>]
 ```
 
 脚本在 4a 版面量化的基础上，补全**跨页交叉核对与文字层谬误检测**，覆盖：封面题名长度、承诺页签名与日期的图像核对提示、空白页（双面打印起页留白豁免）、目录层级与条目页码、图/表清单与正文题名及页码、图/表编号连续性、图/表注释字体字号、正文引用顺序与文后文献一一对应（未引用/悬空/逆序）、参考文献著录异常与时效性、叠字与高置信错别字/术语误用、中文语境半角标点、第一人称、数值与单位空格、中英文关键词对应、缩略词表中文对照列、后续章节重复"引言"等。输出同样的三级结果：
@@ -123,6 +123,8 @@ python scripts/check_content.py <论文.pdf> [--school nuaa] [--degree auto] [--
 
 引用关系核对须包含句内引用。将相邻编号、逗号列表和闭区间按出现顺序展开（如 [1, 3-5][7] 对应 1、3、4、5、7），再核对未引用、悬空和首次出现顺序。对异常先查跨行、全角括号、自动编号、数值区间和提取遗漏，确认后才写入评阅书。
 
+**第一人称第一阶段仅做筛查**。正文中的“我”“我们”“本人”按出现位置生成独立的 `review` 候选（规则为 `first-person`），过滤“我国”“我校”“自我”等常见非目标用法。保留同一句中的不同命中，不能直接把候选数当作问题数。检查报告中的正文起止页，定位不准时须回看原文。
+
 4b 的防误报约定：正文引用句（如"图 3.29 显示了……"）不得误作图题；清单与正文编号文字层不匹配、章内编号跳号、引用首次出现逆序须先区分 Word 自动编号或参数区间，故列为 `review`；双面打印为保证部分首页落于奇数页的偶数空白页不报。
 
 #### 4c. 引文上标第二阶段：由当前 AI 逐处复核
@@ -133,7 +135,33 @@ python scripts/check_content.py <论文.pdf> [--school nuaa] [--degree auto] [--
 python scripts/review_citations.py layout.json decisions.json
 ```
 
-#### 4d. 学术内容与人工复核
+#### 4d. 第一人称第二阶段：由当前 AI 逐处复核
+
+读取 `content.json` 的全部第一人称候选。逐个核对标记 ⟦ ⟧ 中的词、前后句和所属章节，必要时查看 PDF 原页及相邻页。由执行技能的 AI 写入 `person-decisions.json`，无需用户填写或调用外部模型。每个编号恰好一条，给出具体理由，不批量默认确认。没有候选时写空数组 `[]`。
+
+| role | 判断依据 |
+|---|---|
+| `author` | 正文中作者自述研究行为或观点，如“我提出”“我们证明”“本人采用” |
+| `quoted` | 直接引文、访谈回答、问卷题项、对话等保留原话的场景 |
+| `other` | “受访者本人”、词语举例、非人称用法，或声明、承诺书、致谢等非正文内容 |
+| `uncertain` | 查阅上下文后仍无法确定说话者或正文范围 |
+
+例如“我记录了受访者的回答‘我同意’”中，两个“我”分别复核，编号以实际报告为准。
+
+```json
+[
+  {"id":"fp-8-0","role":"author","reason":"论文撰写者在叙述自己的记录过程"},
+  {"id":"fp-8-11","role":"quoted","reason":"受访者的原话，应保留"}
+]
+```
+
+```sh
+python scripts/review_first_person.py content.json person-decisions.json
+```
+
+仅将返回的 `confirmed` 中各条 `text` 原样列入分区（二）“常见格式与呈现要求”。同一原词已合并统计，只建议改为“本文”，必要时调整句式，不推荐“作者”。不列为校规问题。其余候选不写入评阅书。
+
+#### 4e. 学术内容与人工复核
 
 在 4a、4b 结果之上，结合 `references/common-reviewer-expectations.md` 与 `references/review-writing-guide.md` 完成：承诺页签名/日期的图像核对、三线表与图内字号/跨页/清晰度等纯版面观感复核、学术创新点与实验对比充分性等评价，并写出学术评语。
 
@@ -160,7 +188,7 @@ python scripts/review_citations.py layout.json decisions.json
 
 - 按 `assets/review-book-template.md` 的固定字段顺序组装全文，六个部分齐全，标题措辞与模板一致；不输出学号字段，不保留"请对论文的学术水平……""明确指出论文中存在的问题……"等括号内提示性说明文字。
 - 在"（一）根据南航学位论文撰写要求存在的问题"小标题下方附《南京航空航天大学研究生学位论文、实践成果撰写要求》下载链接：https://www.graduate.nuaa.edu.cn/2011/0831/c2122a53807/page.htm；生成 Word 时设为可点击超链接。
-- 先对完整草稿运行 `python scripts/validate_review.py <草稿.md> --layout layout.json --decisions decisions.json`，由版面报告核对标题。查看 `academic_suggestions` 中的条数与逐条字数。6～8 条或篇幅偏离推荐范围时复查内容，必要时保留，超过 8 条须精简。无版面报告时，传入已确认的 `--degree phd` 或 `--degree master`。修正报错并重新校验，另通读评语排除同义的资格判断。超长时精简背景和方法罗列，保留具体依据与完整句子，不直接截断。校验通过后按该草稿导出。
+- 先对完整草稿运行 `python scripts/validate_review.py <草稿.md> --layout layout.json --decisions decisions.json --content content.json --person-decisions person-decisions.json`，核对学位、引文及第一人称复核结果。南航论文须传入两份报告和对应的复核记录。查看 `academic_suggestions` 中的条数与逐条字数。6～8 条或篇幅偏离推荐范围时复查内容，必要时保留，超过 8 条须精简。无版面报告时，传入已确认的 `--degree phd` 或 `--degree master`。修正报错并重新校验，另通读评语排除同义的资格判断。超长时精简背景和方法罗列，保留具体依据与完整句子，不直接截断。校验通过后按该草稿导出。
 - 用通用 Word 生成方式产出 `.docx`：优先用 `python-docx`（可通过 `python -m pip install python-docx` 安装），按模板设置标题居中加粗、字段行、分条列表与首行缩进；若当前环境已内置 Word 生成能力，也可直接使用。保证产出的文件是标准 `.docx`，可被 Microsoft Word / WPS / LibreOffice 打开。
 - 使用校验通过后返回的 `title` 和 `filename`，文件名为 `博士学位论文AI评阅书_<姓名>.docx` 或 `硕士学位论文AI评阅书_<姓名>.docx`，保存在当前工作目录。
 - 生成后向用户展示或提供该文件（按当前 AI 工具支持的方式：附加文件、给出下载链接或保存路径），并在回复中概述主要研究贡献和发现的主要格式问题数量。
@@ -187,4 +215,5 @@ python scripts/review_citations.py layout.json decisions.json
 - `scripts/check_content.py`：全文交叉与文字层量化核查脚本，第 4 步 4b 必跑，检查封面题名、承诺页、目录与图表清单交叉、图表注释字体、参考文献引用一一对应与著录异常、错别字与标点、关键词对应等，按 error / low / review 三级输出。
 - `scripts/citations.py`：两个核查脚本共用的编号解析和范围展开规则。
 - `scripts/review_citations.py`：校验逐处语义复核记录，仅生成经原页确认的上标修改意见。
+- `scripts/review_first_person.py`：校验第一人称逐处语义复核记录，按原词汇总正文自述的修改建议。
 - `scripts/validate_review.py`：校验学位与评阅书标题的一致性、字段完整性、评语字数、常见资格判断用语与分区结构，第 5 步导出 Word 前运行。

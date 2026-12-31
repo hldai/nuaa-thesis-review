@@ -8,7 +8,7 @@ def abstract_advice(degree, count):
     if low <= count <= high:
         return None
     short = count < low
-    description = "过短" if short else "偏长"
+    description = "较短" if short else "偏长"
     if degree == "phd":
         action = "建议扩充至 800 字以上。" if short else "建议缩短至 1000 字以内。"
     else:

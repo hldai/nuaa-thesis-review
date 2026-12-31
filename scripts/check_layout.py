@@ -309,7 +309,7 @@ def check_abstract_and_keywords(lines_by_page, abstract_page, degree):
     if not cn_count:
         out.append(issue(
             "review", "abstract-length", spec, abstract_page,
-            "未提取到中文摘要正文。", "请查看原页，不能据此判定摘要过短。",
+            "未提取到中文摘要正文。", "请查看原页，确认摘要正文是否完整。",
         ))
     elif advice:
         observation, suggestion = advice

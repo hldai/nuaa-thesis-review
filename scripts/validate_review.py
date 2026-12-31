@@ -24,6 +24,7 @@ import sys
 from pathlib import Path
 
 from review_citations import read_review
+from review_first_person import read_first_person
 from abstract_length import abstract_advice
 
 FIELDS = ["姓名", "学科专业", "研究方向", "论文题目"]
@@ -55,7 +56,7 @@ MIN_COMMENTARY = 150
 MAX_COMMENTARY = 500
 WORD_COUNT = r"(\d+)\s*(?:个)?(?:汉字|中文字符|字(?!节))"
 ABSTRACT_SIZE = re.compile(
-    r"(?<!英文)摘要[^。；\n]{0,45}?(?:篇幅|长度|字数|偏长|过长|过短|偏短|" + WORD_COUNT + r")"
+    r"(?<!英文)摘要[^。；\n]{0,45}?(?:篇幅|长度|字数|偏长|过长|较短|过短|偏短|" + WORD_COUNT + r")"
 )
 
 
@@ -71,8 +72,8 @@ def check_abstract_note(line, degree, measured_count):
     if not advice:
         return "学位或摘要长度未确认，或当前篇幅无需提示，请核对。"
     observation, action = advice
-    short = "过短" in observation
-    direction = r"(?:过短|偏短).*?(?:扩充|充实|补充|增加)" if short else r"(?:偏长|过长).*?(?:缩短|精简|压缩|删减)"
+    short = "篇幅较短" in observation
+    direction = r"篇幅较短.*?(?:扩充|充实|补充|增加)" if short else r"(?:偏长|过长).*?(?:缩短|精简|压缩|删减)"
     targets = re.findall(WORD_COUNT, action)
     if [str(n) for n in counts[1:]] != targets or not re.search(direction, line):
         return "请核对中文摘要字数和修改方向：" + observation + action
@@ -150,7 +151,23 @@ def academic_lengths(common_part, errors, warnings):
     return lengths
 
 
-def validate(text: str, citation_review=None, degree=None) -> dict:
+def check_first_person(weakness, review, errors):
+    common = extract_section(weakness, COMMON_HEAD, "\x00")
+    formats = extract_section(common, COMMON_SUBCAT, ACADEMIC_SUBCAT)
+    for finding in (review or {}).get("confirmed", []):
+        note = finding["text"]
+        if note not in formats or weakness.count(note) != 1:
+            errors.append(f"请在“常见格式与呈现要求”中原样列出一次已确认的“{finding['word']}”建议。")
+        weakness = weakness.replace(note, "", 1)
+    if re.search(r"行文人称|第一人称(?:代词|表述|措辞|写法|语气|[“‘「\"'])"
+                 r"|(?:第一人称|我们|本人|(?<!自)我(?![国校院方军省市县]))"
+                 r"[^\n；]{0,120}?(?:改为|改成|换为|换成|建议使用|建议用)\s*[“‘「\"']?(?:本文|作者)"
+                 r"|(?:本文|作者)[”’」\"']?\s*(?:替换|代替|取代)\s*[“‘「\"']?(?:我们|本人|我)",
+                 weakness):
+        errors.append("第一人称建议仅采用 review_first_person.py 确认的条目，改为“本文”。")
+
+
+def validate(text: str, citation_review=None, degree=None, person_review=None) -> dict:
     errors = []
     warnings = []
 
@@ -158,6 +175,8 @@ def validate(text: str, citation_review=None, degree=None) -> dict:
     if degree and measured and degree != measured:
         errors.append("指定学位与版面报告不一致，请按已确认的学位重新运行两份核查脚本。")
     degree = degree or measured
+    if person_review and person_review.get("degree") not in (None, degree):
+        errors.append("全文核查报告的学位与评阅书不一致，请按已确认的学位重新检查。")
     title = TITLES.get(degree)
     first_line = next((line.strip() for line in text.splitlines() if line.strip()), "")
     if not title:
@@ -191,6 +210,7 @@ def validate(text: str, citation_review=None, degree=None) -> dict:
 
     if re.search(r"论文编号|封面.{0,12}学生类别(?:码|标识)", weakness):
         errors.append("请删除封面论文编号相关意见。")
+    check_first_person(weakness, person_review, errors)
     if IGNORED_PAGE_STYLE.search(weakness):
         errors.append("请删除页码体系、位置相关意见，保留目录和清单与正文的对应检查。")
 
@@ -263,20 +283,27 @@ def validate(text: str, citation_review=None, degree=None) -> dict:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="校验评阅书及引文复核结果")
+    parser = argparse.ArgumentParser(description="校验评阅书、引文和第一人称复核结果")
     parser.add_argument("draft", nargs="?")
     parser.add_argument("--degree", choices=list(TITLES), help="已确认的学位，默认使用版面核查报告")
     parser.add_argument("--layout", help="版面核查 JSON 报告")
-    parser.add_argument("--decisions", help="AI 逐条复核的 JSON 数组")
+    parser.add_argument("--decisions", help="AI 逐处复核引文的 JSON 数组")
+    parser.add_argument("--content", help="全文核查 JSON 报告")
+    parser.add_argument("--person-decisions", help="AI 逐处复核第一人称的 JSON 数组")
     args = parser.parse_args()
     if args.decisions and not args.layout:
         parser.error("--decisions 必须配合 --layout 使用")
+    if args.person_decisions and not args.content:
+        parser.error("--person-decisions 必须配合 --content 使用")
     try:
         text = Path(args.draft).read_text(encoding="utf-8-sig") if args.draft else sys.stdin.read()
         review = read_review(args.layout, args.decisions) if args.layout else None
+        persons = read_first_person(args.content, args.person_decisions) if args.content else None
     except (ValueError, OSError, KeyError, TypeError) as exc:
         parser.error(str(exc))
-    result = validate(text, review, args.degree)
+    result = validate(text, review, args.degree, persons)
+    if not args.content:
+        result["warnings"].append("未提供 --content，无法核对第一人称候选是否均已复核。")
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0 if result["ok"] else 1
 

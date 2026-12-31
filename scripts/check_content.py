@@ -7,7 +7,7 @@
 与 check_layout.py 同构，输出三级结果：
     error  —— 高确定，违反明文校规/格式清单，可直接写入"（一）根据南航学位论文撰写要求存在的问题"
     low    —— 低优先级呈现瑕疵/评审常见要求，写入"（二）其他常见要求与学术改进建议"下的"常见格式与呈现要求"，措辞用"建议/宜"
-    review —— 证据不足、须看原页图像复核后再决定是否写入
+    review —— 须核对原文语义或原页图像后再决定是否写入
 
 设计原则：
     1. 只做可定位、可验证的交叉核对与文本模式检查，不臆断内容质量。
@@ -455,6 +455,36 @@ def check_references(lines_by_page, body_start, ref_start, ack_start):
     return out
 
 
+FIRST_PERSON = re.compile(r"我们|本人|(?<!自)我(?![国校院方军省市县])")
+
+
+def first_person_candidates(lines_by_page, body_start, ref_start, ack_start):
+    """仅标记位置。合并同页断行以识别“我/们”，不按引号推断说话者。"""
+    start = body_start or 1
+    stop = min((p for p in (ref_start, ack_start) if p and p >= start), default=None)
+    for page, lines in sorted(lines_by_page.items()):
+        if page < start or (stop and page >= stop):
+            continue
+        headings = {re.sub(r"\s+", "", line) for line in lines[:8]}
+        if headings & {"致谢", "参考文献"}:
+            break
+        if headings & {"承诺书", "声明", "原创性声明", "学位论文原创性声明", "学位论文使用授权书"}:
+            continue
+        text = re.sub(r"\s+", "", "".join(lines))
+        for match in FIRST_PERSON.finditer(text):
+            word = match.group()
+            offset = match.start()
+            cid = f"fp-{page}-{offset}"
+            left = text[max(0, offset-55):offset]
+            right = text[match.end():match.end()+55]
+            context = f"{left}⟦{word}⟧{right}"
+            yield issue(
+                "review", "first-person", "评审常见要求：正文行文人称", page,
+                f"{cid} 待核对语境：{context}", "请逐处确认说话者及所在章节。",
+                {"id": cid, "word": word, "offset": offset, "context": context},
+            )
+
+
 def check_text_issues(lines_by_page, body_start, ref_start, ack_start):
     out = []
     limit = (ref_start or ack_start or max(lines_by_page) + 1) - 1
@@ -509,15 +539,8 @@ def check_text_issues(lines_by_page, body_start, ref_start, ack_start):
             {"samples": half[:12]},
         ))
 
-    # 4. 第一人称
-    fp = [(p, l[:80]) for p, l in body_lines if "我们" in l]
-    if fp:
-        out.append(issue(
-            "low", "first-person", "评审常见要求：学位论文宜采用客观第三人称语体", fp[0][0],
-            f"出现第一人称\"我们\" {len(fp)} 处（第 {fmt_pages([x[0] for x in fp])} 页），如\"{fp[0][1]}\"。",
-            "建议改为\"本文\"\"需\"\"可\"等客观表述。",
-            {"samples": fp[:6]},
-        ))
+    # 4. 第一人称逐处保留，待 AI 复核后再汇总。
+    out.extend(first_person_candidates(lines_by_page, body_start, ref_start, ack_start))
 
     # 5. 数字与单位紧连
     us = []

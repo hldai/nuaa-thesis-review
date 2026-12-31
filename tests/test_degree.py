@@ -79,7 +79,7 @@ class DegreeTests(unittest.TestCase):
                 self.assertEqual(len(issues), 1)
                 issue = issues[0]
                 self.assertEqual((issue["severity"], issue["rule"]), ("low", "abstract-length"))
-                self.assertIn("过短" if n < low else "偏长", issue["observation"])
+                self.assertIn("篇幅较短" if n < low else "篇幅偏长", issue["observation"])
                 self.assertIn("扩充" if n < low else "缩短", issue["suggestion"])
                 self.assertIn(f"{n} 个汉字", issue["observation"])
                 if degree == "phd":
@@ -116,8 +116,9 @@ class DegreeTests(unittest.TestCase):
             self.assertTrue(add_to(review.SCHOOL_HEAD, "中文摘要关键词使用分号，建议使用逗号。")["ok"])
         for note in ("中文摘要共 1100 字，篇幅偏长，建议缩短至 1000 字以内。",
                      "中文摘要共 1150 字，篇幅偏长，建议适当缩短。",
-                     "中文摘要共 700 字，篇幅过短，建议扩充至 1000 字以内。",
-                     "中文摘要过短，建议扩充至 800 字以上。"):
+                     "中文摘要共 700 字，篇幅较短，建议扩充至 1000 字以内。",
+                     "中文摘要较短，建议扩充至 800 字以上。",
+                     "中文摘要正文共 681 个汉字，篇幅过短。建议扩充至 800 字以上。"):
             self.assertIsNotNone(review.check_abstract_note(note, "phd", None))
 
     def test_title_and_filename(self):
