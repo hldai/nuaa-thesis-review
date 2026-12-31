@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""Validate a doctoral thesis review draft before exporting to DOCX.
+
+Usage:
+    python validate_review.py <draft.md>          # read a draft file
+    cat draft.md | python validate_review.py      # or read from stdin
+
+Checks:
+    1. All four metadata fields are present and filled, and no student-ID field
+       or bracketed fill-in instructions remain.
+    2. The commentary has 150–500 Han characters and avoids common
+       degree-standard, defense and degree-award verdicts.
+    3. The weaknesses section is filled, split into the two required subsections
+       (NUAA writing requirements vs. other common reviewer expectations),
+       includes the NUAA writing-requirements download link under subsection (一),
+       and contains format-error items in the school-requirements subsection.
+"""
+
+import json
+import re
+import sys
+
+FIELDS = ["姓名", "学科专业", "研究方向", "论文题目"]
+COMMENTARY_HEAD = "对论文的学术评语"
+WEAKNESS_HEAD = "论文的不足之处及建议"
+SCHOOL_HEAD = "（一）根据南航学位论文撰写要求存在的问题"
+COMMON_HEAD = "（二）其他常见要求与学术改进建议"
+NUAA_LINK = "https://www.graduate.nuaa.edu.cn/2011/0831/c2122a53807/page.htm"
+NUAA_LINK_TITLE = "《南京航空航天大学研究生学位论文、实践成果撰写要求》"
+COMMON_SUBCAT = "常见格式与呈现要求"
+NO_SCHOOL_ISSUE = "未发现明显违反学校明确要求的问题"
+FORMAT_MARKERS = [
+    "【", "页码", "第", "章", "格式", "字体", "字号", "行距", "页边距", "页眉", "页脚",
+    "目录", "封面", "摘要", "关键词", "参考文献", "图表", "图 ", "表 ", "公式",
+    "编号", "标点", "著录", "缩进", "对齐", "签名", "声明", "附录", "致谢",
+]
+
+CN_CHAR = re.compile(r"[\u4e00-\u9fff]")
+MIN_COMMENTARY = 150
+MAX_COMMENTARY = 500
+IGNORED_PAGE_STYLE = re.compile(
+    r"页码(?:体系|位置|编排方式|大小写|起编方式)"
+    r"|(?:前置部分|页码|页脚)[^。；\n]{0,30}(?:罗马数字|罗马字|左下角|右下角|左下区域|右下区域)"
+    r"|(?:大写|小写)罗马数字页码"
+)
+
+# Limit matches to the commentary. Dates and signatures in the format
+# checklist may legitimately mention a defense.
+VERDICT = re.compile(
+    r"(?:达到|达到了|符合|满足|具备|体现出|未达|不及|低于|相当于|超过)"
+    r"[^。！？；，]{0,10}(?:博士|硕士|学位论文)[^。！？；，]{0,12}(?:水平|要求|标准|条件)"
+    r"|(?:博士|硕士|学位论文)(?:学位)?(?:论文)?(?:的)?(?:学术)?(?:水平|质量)?"
+    r"(?:已|尚未|未|不|基本)*(?:达标|达到要求|符合要求|合格)"
+    r"|(?:同意|建议|准予|允许|推荐|批准|通过|参加|提交|组织|安排|进行|进入|举行|"
+    r"可以|可予|可|应予|暂缓|推迟|修改后|具备|符合|满足|达到)"
+    r"[^。！？；，]{0,18}答辩(?!前|后)"
+    r"|答辩(?:资格|条件|要求|标准|申请|获准|通过)"
+    r"|(?:授予|授与|获得|取得|授给)[^。！？；，]{0,12}学位(?!论文)"
+    r"|学位授予(?:条件|标准|要求|资格)"
+)
+
+
+def extract_section(text: str, start_marker: str, end_marker: str) -> str:
+    start = text.find(start_marker)
+    if start < 0:
+        return ""
+    body_start = start + len(start_marker)
+    end = text.find(end_marker, body_start)
+    return text[body_start:end if end >= 0 else len(text)]
+
+
+def validate(text: str) -> dict:
+    errors = []
+    warnings = []
+
+    for field in FIELDS:
+        pattern = re.compile(rf"^{re.escape(field)}\s*[：:]\s*(\S.*)$", re.MULTILINE)
+        match = pattern.search(text)
+        if not match or not match.group(1).strip() or "【填写】" in match.group(1):
+            errors.append(f"字段缺失或未填写：{field}")
+
+    if re.search(r"^学号\s*[：:]", text, re.MULTILINE):
+        errors.append("评阅书不应包含学号字段")
+    for bracketed in ("（请对论文的学术水平", "（明确指出论文中存在的问题和不足之处"):
+        if bracketed in text:
+            errors.append(f"评阅书不应保留括号内填写说明：{bracketed}")
+
+    if COMMENTARY_HEAD not in text:
+        errors.append(f"缺少章节：{COMMENTARY_HEAD}")
+    if WEAKNESS_HEAD not in text:
+        errors.append(f"缺少章节：{WEAKNESS_HEAD}")
+
+    commentary = extract_section(text, COMMENTARY_HEAD, WEAKNESS_HEAD)
+    weakness = extract_section(text, WEAKNESS_HEAD, "\x00")
+    if weakness:
+        weakness = weakness.split("---")[0]
+
+    if re.search(r"论文编号|封面.{0,12}学生类别(?:码|标识)", weakness):
+        errors.append("请删除封面论文编号相关意见。")
+    if IGNORED_PAGE_STYLE.search(weakness):
+        errors.append("请删除页码体系、位置相关意见，保留目录和清单与正文的对应检查。")
+
+    count = len(CN_CHAR.findall(commentary))
+    if not MIN_COMMENTARY <= count <= MAX_COMMENTARY:
+        errors.append(f"学术评语共 {count} 个汉字，要求 {MIN_COMMENTARY}～{MAX_COMMENTARY} 个汉字")
+    else:
+        warnings.append(f"学术评语中文字符数：{count}")
+    verdict = VERDICT.search(re.sub(r"[\s*_]+", "", commentary))
+    if verdict:
+        errors.append(
+            f"学术评语含资格判断或答辩意见（“{verdict.group()}”），"
+            "请删除相关表述，以研究贡献、论证质量或写作评价收尾。"
+        )
+
+    if not weakness.strip() or "【此处填写" in weakness:
+        errors.append("论文的不足之处及建议未填写")
+    else:
+        if SCHOOL_HEAD not in weakness:
+            errors.append(f"缺少分区标题：{SCHOOL_HEAD}")
+        if COMMON_HEAD not in weakness:
+            errors.append(f"缺少分区标题：{COMMON_HEAD}")
+        school_part = extract_section(weakness, SCHOOL_HEAD, COMMON_HEAD)
+        common_part = extract_section(weakness, COMMON_HEAD, "\x00")
+        if SCHOOL_HEAD in weakness and COMMON_HEAD in weakness:
+            if NUAA_LINK not in school_part or NUAA_LINK_TITLE not in school_part:
+                errors.append("分区（一）缺少《南京航空航天大学研究生学位论文、实践成果撰写要求》下载链接")
+            if COMMON_SUBCAT not in common_part:
+                errors.append(f"分区（二）缺少小类标题：{COMMON_SUBCAT}")
+            if not school_part.strip():
+                errors.append("学校明确要求分区未填写（无问题时应如实写明）")
+            elif NO_SCHOOL_ISSUE not in school_part:
+                has_marker = any(marker in school_part for marker in FORMAT_MARKERS)
+                if not has_marker:
+                    errors.append("学校明确要求分区中未发现格式错误相关内容")
+            if not common_part.strip():
+                errors.append("其他常见要求分区未填写（无问题时应如实写明'无'）")
+        if not re.search(r"\d", weakness):
+            warnings.append("不足之处及建议中未发现页码或编号，建议补充定位信息")
+
+    return {
+        "ok": not errors,
+        "errors": errors,
+        "warnings": warnings,
+        "commentary_cn_chars": count,
+    }
+
+
+def main() -> int:
+    if len(sys.argv) > 1:
+        with open(sys.argv[1], encoding="utf-8") as handle:
+            text = handle.read()
+    else:
+        text = sys.stdin.read()
+
+    result = validate(text)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0 if result["ok"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
