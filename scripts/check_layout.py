@@ -54,12 +54,12 @@ NUAA = {
     "caption_center_tol": 20.0,
 }
 
-# 学位层次专属阈值：学号 B 开头为博士，S 开头为硕士
+# 摘要篇幅仅用于内部筛选一般建议，不作为校规要求输出。
 DEGREE_RULES = {
     "phd": {
         "label": "博士",
         "abstract_min": 800,
-        "abstract_max": 1000,
+        "abstract_max": 1100,
         "body_min": 50000,
         "body_max": 100000,
         "header_odd": "南京航空航天大学博士学位论文、实践成果",
@@ -67,7 +67,7 @@ DEGREE_RULES = {
     "master": {
         "label": "硕士",
         "abstract_min": 400,
-        "abstract_max": 600,
+        "abstract_max": 1000,
         "body_min": 30000,
         "body_max": 60000,
         "header_odd": "南京航空航天大学硕士学位论文、实践成果",
@@ -279,10 +279,7 @@ def detect_boundaries(pages, lines_by_page):
 def check_abstract_and_keywords(lines_by_page, abstract_page, degree):
     out = []
     rule = DEGREE_RULES.get(degree)
-    spec = "二、1（4）中文摘要与关键词"
-    if rule:
-        amin, amax, label = rule["abstract_min"], rule["abstract_max"], rule["label"]
-        spec = f"二、1（4）{label}中文摘要 {amin}~{amax} 字"
+    spec = "中文摘要篇幅（一般建议）"
     if abstract_page is None:
         return [issue("review", "abstract-length", spec, None,
                       "未能自动定位中文摘要页。", "人工核对摘要字数与关键词。")]
@@ -290,7 +287,7 @@ def check_abstract_and_keywords(lines_by_page, abstract_page, degree):
     start = abstract_title_index(lines)
     if start is None:
         return []
-    body, kw_line = [], None
+    body, kw_line, reached_end = [], None, False
     for pno in range(abstract_page, min(abstract_page + 3, max(lines_by_page) + 1)):
         pg_lines = lines_by_page.get(pno, [])
         begin = start if pno == abstract_page else 0
@@ -306,18 +303,24 @@ def check_abstract_and_keywords(lines_by_page, abstract_page, degree):
             if re.match(r"^关\s*键\s*词", t):
                 kw_line = t
                 break
-            if re.match(r"^ABSTRACT", t, re.I):
+            if re.match(r"^(?:ABSTRACT|目\s*录$)", t, re.I):
+                reached_end = True
                 break
             body.append(t)
-        if kw_line:
+        if kw_line or reached_end:
             break
     cn_count = len(CN.findall("".join(body)))
-    if rule and not (amin <= cn_count <= amax):
-        kind = "低于" if cn_count < amin else "超过"
+    if not cn_count:
         out.append(issue(
-            "error", "abstract-length", spec, abstract_page,
-            f"中文摘要统计为 {cn_count} 个汉字，{kind}{label}学位论文规定区间 {amin}~{amax} 字。",
-            f"按校规核对摘要字数并调整至 {amin}~{amax} 字。",
+            "review", "abstract-length", spec, abstract_page,
+            "未提取到中文摘要正文。", "请查看原页，不能据此判定摘要过短。",
+        ))
+    elif rule and not rule["abstract_min"] <= cn_count <= rule["abstract_max"]:
+        short = cn_count < rule["abstract_min"]
+        out.append(issue(
+            "low", "abstract-length", spec, abstract_page,
+            "中文摘要过短。" if short else "中文摘要偏长。",
+            "建议适当扩充。" if short else "建议适当缩短。",
             {"cn_chars": cn_count, "degree": degree},
         ))
     if kw_line:

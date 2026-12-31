@@ -68,12 +68,42 @@ class DegreeTests(unittest.TestCase):
         self.assertEqual(identify("学号：B1234\n论文编号：1028704 11-S001"), "unknown")
 
     def test_abstract_limits_only_when_known(self):
-        for degree, low, high in [("phd", 800, 1000), ("master", 400, 600)]:
-            for n in [low-1, low, high, high+1]:
+        for degree, low, high in [("phd", 800, 1100), ("master", 400, 1000)]:
+            for n in [low-1, low, (low+high)//2, high, high+1]:
                 lines = {1: [{"text": t} for t in ["摘要", "字"*n, "关键词：甲，乙，丙，丁，戊"]]}
-                errors = layout.check_abstract_and_keywords(lines, 1, degree)
-                self.assertEqual(bool(errors), not low <= n <= high)
+                issues = layout.check_abstract_and_keywords(lines, 1, degree)
                 self.assertEqual(layout.check_abstract_and_keywords(lines, 1, "unknown"), [])
+                if low <= n <= high:
+                    self.assertEqual(issues, [])
+                    continue
+                self.assertEqual(len(issues), 1)
+                issue = issues[0]
+                self.assertEqual((issue["severity"], issue["rule"]), ("low", "abstract-length"))
+                self.assertIn("过短" if n < low else "偏长", issue["observation"])
+                self.assertIn("扩充" if n < low else "缩短", issue["suggestion"])
+                for key in ("spec", "observation", "suggestion"):
+                    self.assertNotRegex(issue[key], r"\d|校规|规定")
+
+    def test_abstract_extraction_and_keywords(self):
+        pages = {1: [{"text": "摘要"}, {"text": "字"*500}, {"text": "ABSTRACT"}],
+                 2: [{"text": "其他文字"*800}]}
+        self.assertEqual([i["rule"] for i in layout.check_abstract_and_keywords(pages, 1, "master")],
+                         ["keywords"])
+        pages[1] = [{"text": "摘要"}, {"text": "关键词：甲；乙"}]
+        issues = layout.check_abstract_and_keywords(pages, 1, "master")
+        self.assertEqual([(x["rule"], x["severity"]) for x in issues],
+                         [("abstract-length", "review"), ("keywords", "error")])
+
+    def test_abstract_feedback_in_review(self):
+        for degree in review.TITLES:
+            text = draft(degree)
+            def add_to(section, note):
+                return review.validate(text.replace(section, section + "\n1. 第3页，" + note), degree=degree)
+            note = "中文摘要偏长，建议适当缩短。"
+            self.assertTrue(add_to(review.COMMON_SUBCAT, note)["ok"])
+            self.assertFalse(add_to(review.SCHOOL_HEAD, note)["ok"])
+            self.assertFalse(add_to(review.COMMON_SUBCAT, "中文摘要应调整至400～600字。")["ok"])
+            self.assertTrue(add_to(review.SCHOOL_HEAD, "中文摘要关键词使用分号，建议使用逗号。")["ok"])
 
     def test_title_and_filename(self):
         for degree, other in [("phd", "master"), ("master", "phd")]:

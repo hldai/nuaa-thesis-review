@@ -52,6 +52,11 @@ FORMAT_MARKERS = [
 CN_CHAR = re.compile(r"[\u4e00-\u9fff]")
 MIN_COMMENTARY = 150
 MAX_COMMENTARY = 500
+WORD_COUNT = r"(?:\d{3,4}|[一二三四五六七八九十百千]{2,})\s*(?:个)?(?:汉字|中文字符|字(?!节))"
+ABSTRACT_SIZE = re.compile(
+    r"(?<!英文)摘要(?:正文)?(?:的)?(?:篇幅|长度|字数|偏长|过长|过短|偏短)"
+    r"|(?<!英文)摘要[^。；\n]{0,45}?" + WORD_COUNT
+)
 IGNORED_PAGE_STYLE = re.compile(
     r"页码(?:体系|位置|编排方式|大小写|起编方式)"
     r"|(?:前置部分|页码|页脚)[^。；\n]{0,30}(?:罗马数字|罗马字|左下角|右下角|左下区域|右下区域)"
@@ -196,6 +201,14 @@ def validate(text: str, citation_review=None, degree=None) -> dict:
             errors.append(f"缺少分区标题：{COMMON_HEAD}")
         school_part = extract_section(weakness, SCHOOL_HEAD, COMMON_HEAD)
         common_part = extract_section(weakness, COMMON_HEAD, "\x00")
+        format_part = extract_section(common_part, COMMON_SUBCAT, ACADEMIC_SUBCAT)
+        for line in weakness.splitlines():
+            if not ABSTRACT_SIZE.search(line):
+                continue
+            if line not in format_part:
+                errors.append("中文摘要篇幅仅作一般建议，请移至“常见格式与呈现要求”。")
+            if re.search(r"校规|学校要求|不符合规定|违反|" + WORD_COUNT, line):
+                errors.append("中文摘要篇幅建议只说明过短或偏长及修改方向，请删除校规及具体字数。")
         if SCHOOL_HEAD in weakness and COMMON_HEAD in weakness:
             if NUAA_LINK not in school_part or NUAA_LINK_TITLE not in school_part:
                 errors.append("分区（一）缺少《南京航空航天大学研究生学位论文、实践成果撰写要求》下载链接")
