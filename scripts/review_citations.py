@@ -68,6 +68,9 @@ def read_review(layout_path, decisions_path=None):
     data = json.loads(Path(decisions_path).read_text(encoding="utf-8-sig")) if decisions_path else []
     result = resolve(layout, data)
     result["degree"] = layout.get("degree", "unknown")
+    for issue in layout["issues"]:
+        if issue["rule"] == "abstract-length" and issue["severity"] == "low":
+            result["abstract_cn_chars"] = issue["evidence"]["cn_chars"]
     return result
 
 

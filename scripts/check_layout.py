@@ -25,6 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from citations import citations
+from abstract_length import abstract_advice
 
 try:
     import pymupdf
@@ -54,20 +55,15 @@ NUAA = {
     "caption_center_tol": 20.0,
 }
 
-# 摘要篇幅仅用于内部筛选一般建议，不作为校规要求输出。
 DEGREE_RULES = {
     "phd": {
         "label": "博士",
-        "abstract_min": 800,
-        "abstract_max": 1100,
         "body_min": 50000,
         "body_max": 100000,
         "header_odd": "南京航空航天大学博士学位论文、实践成果",
     },
     "master": {
         "label": "硕士",
-        "abstract_min": 400,
-        "abstract_max": 1000,
         "body_min": 30000,
         "body_max": 60000,
         "header_odd": "南京航空航天大学硕士学位论文、实践成果",
@@ -278,7 +274,6 @@ def detect_boundaries(pages, lines_by_page):
 
 def check_abstract_and_keywords(lines_by_page, abstract_page, degree):
     out = []
-    rule = DEGREE_RULES.get(degree)
     spec = "中文摘要篇幅（一般建议）"
     if abstract_page is None:
         return [issue("review", "abstract-length", spec, None,
@@ -310,17 +305,17 @@ def check_abstract_and_keywords(lines_by_page, abstract_page, degree):
         if kw_line or reached_end:
             break
     cn_count = len(CN.findall("".join(body)))
+    advice = abstract_advice(degree, cn_count)
     if not cn_count:
         out.append(issue(
             "review", "abstract-length", spec, abstract_page,
             "未提取到中文摘要正文。", "请查看原页，不能据此判定摘要过短。",
         ))
-    elif rule and not rule["abstract_min"] <= cn_count <= rule["abstract_max"]:
-        short = cn_count < rule["abstract_min"]
+    elif advice:
+        observation, suggestion = advice
         out.append(issue(
             "low", "abstract-length", spec, abstract_page,
-            "中文摘要过短。" if short else "中文摘要偏长。",
-            "建议适当扩充。" if short else "建议适当缩短。",
+            observation, suggestion,
             {"cn_chars": cn_count, "degree": degree},
         ))
     if kw_line:

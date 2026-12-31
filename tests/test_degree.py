@@ -69,7 +69,7 @@ class DegreeTests(unittest.TestCase):
 
     def test_abstract_limits_only_when_known(self):
         for degree, low, high in [("phd", 800, 1100), ("master", 400, 1000)]:
-            for n in [low-1, low, (low+high)//2, high, high+1]:
+            for n in [low-1, low, (low+high)//2, 1000, 1001, high, high+1]:
                 lines = {1: [{"text": t} for t in ["摘要", "字"*n, "关键词：甲，乙，丙，丁，戊"]]}
                 issues = layout.check_abstract_and_keywords(lines, 1, degree)
                 self.assertEqual(layout.check_abstract_and_keywords(lines, 1, "unknown"), [])
@@ -81,8 +81,14 @@ class DegreeTests(unittest.TestCase):
                 self.assertEqual((issue["severity"], issue["rule"]), ("low", "abstract-length"))
                 self.assertIn("过短" if n < low else "偏长", issue["observation"])
                 self.assertIn("扩充" if n < low else "缩短", issue["suggestion"])
-                for key in ("spec", "observation", "suggestion"):
-                    self.assertNotRegex(issue[key], r"\d|校规|规定")
+                self.assertIn(f"{n} 个汉字", issue["observation"])
+                if degree == "phd":
+                    self.assertIn("800 字以上" if n < low else "1000 字以内", issue["suggestion"])
+                else:
+                    self.assertNotRegex(issue["suggestion"], r"\d")
+                note = issue["observation"] + issue["suggestion"]
+                self.assertNotRegex(note, r"校规|规定|学校要求")
+                self.assertIsNone(review.check_abstract_note(note, degree, n))
 
     def test_abstract_extraction_and_keywords(self):
         pages = {1: [{"text": "摘要"}, {"text": "字"*500}, {"text": "ABSTRACT"}],
@@ -99,11 +105,20 @@ class DegreeTests(unittest.TestCase):
             text = draft(degree)
             def add_to(section, note):
                 return review.validate(text.replace(section, section + "\n1. 第3页，" + note), degree=degree)
-            note = "中文摘要偏长，建议适当缩短。"
+            note = "中文摘要正文共 1150 个汉字，篇幅偏长。" + (
+                "建议缩短至 1000 字以内。" if degree == "phd" else "建议适当缩短。")
             self.assertTrue(add_to(review.COMMON_SUBCAT, note)["ok"])
             self.assertFalse(add_to(review.SCHOOL_HEAD, note)["ok"])
+            self.assertFalse(add_to(review.COMMON_SUBCAT, "按校规，" + note)["ok"])
+            self.assertFalse(add_to(review.COMMON_SUBCAT, "中文摘要偏长，建议适当缩短。")["ok"])
+            self.assertIsNotNone(review.check_abstract_note(note, degree, 1120))
             self.assertFalse(add_to(review.COMMON_SUBCAT, "中文摘要应调整至400～600字。")["ok"])
             self.assertTrue(add_to(review.SCHOOL_HEAD, "中文摘要关键词使用分号，建议使用逗号。")["ok"])
+        for note in ("中文摘要共 1100 字，篇幅偏长，建议缩短至 1000 字以内。",
+                     "中文摘要共 1150 字，篇幅偏长，建议适当缩短。",
+                     "中文摘要共 700 字，篇幅过短，建议扩充至 1000 字以内。",
+                     "中文摘要过短，建议扩充至 800 字以上。"):
+            self.assertIsNotNone(review.check_abstract_note(note, "phd", None))
 
     def test_title_and_filename(self):
         for degree, other in [("phd", "master"), ("master", "phd")]:

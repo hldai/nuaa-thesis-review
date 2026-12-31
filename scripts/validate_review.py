@@ -24,6 +24,7 @@ import sys
 from pathlib import Path
 
 from review_citations import read_review
+from abstract_length import abstract_advice
 
 FIELDS = ["姓名", "学科专业", "研究方向", "论文题目"]
 TITLES = {"phd": "博士学位论文AI评阅书", "master": "硕士学位论文AI评阅书"}
@@ -52,11 +53,34 @@ FORMAT_MARKERS = [
 CN_CHAR = re.compile(r"[\u4e00-\u9fff]")
 MIN_COMMENTARY = 150
 MAX_COMMENTARY = 500
-WORD_COUNT = r"(?:\d{3,4}|[一二三四五六七八九十百千]{2,})\s*(?:个)?(?:汉字|中文字符|字(?!节))"
+WORD_COUNT = r"(\d+)\s*(?:个)?(?:汉字|中文字符|字(?!节))"
 ABSTRACT_SIZE = re.compile(
-    r"(?<!英文)摘要(?:正文)?(?:的)?(?:篇幅|长度|字数|偏长|过长|过短|偏短)"
-    r"|(?<!英文)摘要[^。；\n]{0,45}?" + WORD_COUNT
+    r"(?<!英文)摘要[^。；\n]{0,45}?(?:篇幅|长度|字数|偏长|过长|过短|偏短|" + WORD_COUNT + r")"
 )
+
+
+def check_abstract_note(line, degree, measured_count):
+    if re.search(r"校规|学校要求|按规定|规定区间|不符合规定|违反|撰写要求|\d\s*[~～—至-]\s*\d+\s*字", line):
+        return "中文摘要篇幅只作建议，请删除校规或字数区间。"
+    counts = [int(n) for n in re.findall(WORD_COUNT, line)]
+    if not counts or not re.search(WORD_COUNT, line.split("建议", 1)[0]):
+        return "请先写明中文摘要正文当前的汉字数，再给出修改建议。"
+    if measured_count is not None and counts[0] != measured_count:
+        return "中文摘要现有字数与版面报告不一致，请核对原文和计数。"
+    advice = abstract_advice(degree, counts[0])
+    if not advice:
+        return "学位或摘要长度未确认，或当前篇幅无需提示，请核对。"
+    observation, action = advice
+    short = "过短" in observation
+    direction = r"(?:过短|偏短).*?(?:扩充|充实|补充|增加)" if short else r"(?:偏长|过长).*?(?:缩短|精简|压缩|删减)"
+    targets = re.findall(WORD_COUNT, action)
+    if [str(n) for n in counts[1:]] != targets or not re.search(direction, line):
+        return "请核对中文摘要字数和修改方向：" + observation + action
+    if degree == "phd" and not re.search(r"字\s*以上" if short else r"字\s*以内", line):
+        return "请明确博士摘要的修改目标：" + action
+    return None
+
+
 IGNORED_PAGE_STYLE = re.compile(
     r"页码(?:体系|位置|编排方式|大小写|起编方式)"
     r"|(?:前置部分|页码|页脚)[^。；\n]{0,30}(?:罗马数字|罗马字|左下角|右下角|左下区域|右下区域)"
@@ -207,8 +231,9 @@ def validate(text: str, citation_review=None, degree=None) -> dict:
                 continue
             if line not in format_part:
                 errors.append("中文摘要篇幅仅作一般建议，请移至“常见格式与呈现要求”。")
-            if re.search(r"校规|学校要求|不符合规定|违反|" + WORD_COUNT, line):
-                errors.append("中文摘要篇幅建议只说明过短或偏长及修改方向，请删除校规及具体字数。")
+            error = check_abstract_note(line, degree, (citation_review or {}).get("abstract_cn_chars"))
+            if error:
+                errors.append(error)
         if SCHOOL_HEAD in weakness and COMMON_HEAD in weakness:
             if NUAA_LINK not in school_part or NUAA_LINK_TITLE not in school_part:
                 errors.append("分区（一）缺少《南京航空航天大学研究生学位论文、实践成果撰写要求》下载链接")
