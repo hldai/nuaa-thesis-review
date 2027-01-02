@@ -591,17 +591,6 @@ def check_text_issues(lines_by_page, body_start, ref_start, ack_start):
                     "建议逐条对齐中英文关键词译法，删除语义重复项。",
                 ))
 
-    # 7. 缩略词表中文对照列（评审常见要求）
-    for p, ls in lines_by_page.items():
-        if p > 25 or not any(re.match(r"^缩\s*略\s*词$", l) for l in ls[:6]):
-            continue
-        if not any("中文" in l or "释义" in l for l in ls[:8]):
-            out.append(issue(
-                "low", "abbr-table", "评审常见要求：缩略词表宜设中文对照列并带栏目名", p,
-                f"第 {p} 页缩略词表仅列\"缩略词/英文全称\"，未提供中文对照或栏目名。",
-                "建议增设\"中文对照\"列并统一表格样式，便于读者查阅。",
-            ))
-        break
     return out
 
 
