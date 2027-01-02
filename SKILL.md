@@ -1,7 +1,7 @@
 ---
 name: nuaa-thesis-review
 metadata:
-  version: "0.2.5"
+  version: "0.2.6"
 description: 评阅南京航空航天大学博士、硕士学位论文，检查格式、引用及文字问题，生成相应的 Word 版 AI 评阅书。用于博士论文评阅、硕士论文评阅、学位论文格式审查及评阅意见撰写。
 ---
 
@@ -62,7 +62,7 @@ description: 评阅南京航空航天大学博士、硕士学位论文，检查�
 **先确定采用哪套检查标准（校级规范优先）**：
 
 1. 识别论文所属学校：看封面/页眉校名、论文编号学校代码、文件名或元数据。
-2. 若命中已内置校级规范的学校（当前内置：南京航空航天大学，编号以 10287 开头），读取[南航撰写要求全文](assets/南航研究生学位论文撰写要求.md)，结合[校级检查清单](references/school-nuaa-format.md)逐项核对。**以校级规范为检查基准**，条目有疑义时按章节和条款编号回查 Markdown 全文。校规未覆盖的项目再回落到 `references/format-checklist.md`。
+2. 若命中已内置校级规范的学校（当前内置：南京航空航天大学，编号以 10287 开头），读取[南航撰写要求全文](assets/nuaa-thesis-writing-requirements.md)，结合[校级检查清单](references/school-nuaa-format.md)逐项核对。**以校级规范为检查基准**，条目有疑义时按章节和条款编号回查 Markdown 全文。校规未覆盖的项目再回落到 `references/format-checklist.md`。
 3. 若为其他学校或未识别，仅加载通用清单 `references/format-checklist.md`，并按其要求自行做同等的版面量化测量（将校规阈值替换为目标学校阈值）。
 4. 用校级清单时特别注意其"冲突对照"与"常见误判"两节：不要把符合校规的合规写法（如关键词逗号分隔、图表点号编号、参考文献不带类型标识、正文宋体五号）误报为错误。
 5. 按第 2 步确认的层次核对篇眉和书脊。正文篇幅建议为博士 5～10 万字、硕士 3～6 万字，仅供参考。偏离区间不计入问题，也不据此提出增删字数的要求。
@@ -206,7 +206,7 @@ python scripts/review_first_person.py content.json person-decisions.json
 ## 资源
 
 - `assets/review-book-template.md`：评阅书字段模板与排版要求（含"不足之处及建议"的两节分区），组装输出时照此执行。
-- [南航研究生学位论文撰写要求](assets/南航研究生学位论文撰写要求.md)：校级规范的 Markdown 全文，供第 4 步核查和校规答疑使用。
+- [南航研究生学位论文撰写要求](assets/nuaa-thesis-writing-requirements.md)：校级规范的 Markdown 全文，供第 4 步核查和校规答疑使用。
 - `references/format-checklist.md`：通用博士、硕士学位论文格式检查清单，未命中校级规范时第 4 步必读；命中校规时作补充。
 - `references/school-nuaa-format.md`：南京航空航天大学学位论文格式检查清单（校级规范），评阅南航论文时第 4 步优先加载，含与通用清单的冲突对照及常见误判提示。
 - `references/common-reviewer-expectations.md`：从 30 份真实评阅书提炼的"校规未明文但评审常提"的格式/呈现与学术内容要求清单，第 4 步必读，用于"其他常见要求"分区，含与校规冲突的专家意见裁决表。
